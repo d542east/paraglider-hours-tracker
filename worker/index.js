@@ -8,14 +8,14 @@ import { corsHeaders, handleCloudApiRequest } from './cloudSync.js';
 const STATIC_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Content-Security-Policy': [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
-    "img-src 'self' data: https://*.basemaps.cartocdn.com",
+    "img-src 'self' data: https://tile.openstreetmap.org",
     "connect-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'self'",

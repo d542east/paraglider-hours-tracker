@@ -90,7 +90,7 @@ export function mountSiteMap(containerEl, allSites = [], { selectedKey = null, o
         <button type="button" class="smap-btn smap-btn-fit" data-map-op="fit" title="Fit all launch sites">Fit</button>
       </div>
       <div class="smap-callout" hidden></div>
-      <div class="smap-attr">&copy; OpenStreetMap &middot; &copy; CARTO</div>
+      <div class="smap-attr">&copy; OpenStreetMap contributors</div>
     </div>
   `;
 
@@ -113,7 +113,6 @@ export function mountSiteMap(containerEl, allSites = [], { selectedKey = null, o
     const minTileY = Math.max(0, Math.floor(topLeftY / TILE_SIZE));
     const maxTileY = Math.min(tileCount - 1, Math.floor((topLeftY + h) / TILE_SIZE));
 
-    const subdomains = ['a', 'b', 'c', 'd'];
     tilesEl.textContent = '';
     const frag = document.createDocumentFragment();
     for (let tx = minTileX; tx <= maxTileX; tx += 1) {
@@ -121,11 +120,11 @@ export function mountSiteMap(containerEl, allSites = [], { selectedKey = null, o
       for (let ty = minTileY; ty <= maxTileY; ty += 1) {
         const left = Math.round(tx * TILE_SIZE - topLeftX);
         const top = Math.round(ty * TILE_SIZE - topLeftY);
-        const sub = subdomains[Math.abs(wrappedX + ty) % subdomains.length];
         const img = document.createElement('img');
         img.className = 'smap-tile';
         img.alt = '';
         img.draggable = false;
+        img.referrerPolicy = 'strict-origin-when-cross-origin';
         img.style.left = `${left}px`;
         img.style.top = `${top}px`;
         img.style.width = `${TILE_SIZE}px`;
@@ -137,7 +136,7 @@ export function mountSiteMap(containerEl, allSites = [], { selectedKey = null, o
         img.addEventListener('error', () => {
           img.remove();
         });
-        img.src = `https://${sub}.basemaps.cartocdn.com/dark_all/${z}/${wrappedX}/${ty}.png`;
+        img.src = `https://tile.openstreetmap.org/${z}/${wrappedX}/${ty}.png`;
         frag.appendChild(img);
       }
     }

@@ -1232,7 +1232,7 @@ button, input, select, textarea {
   position: absolute;
   pointer-events: none;
   user-select: none;
-  filter: brightness(1.08) contrast(1.05);
+  filter: invert(100%) hue-rotate(180deg) brightness(88%) contrast(92%) saturate(0.75);
 }
 
 .smap-pin {

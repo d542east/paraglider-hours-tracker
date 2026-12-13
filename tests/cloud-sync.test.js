@@ -361,6 +361,6 @@ test('Worker enforces origin-aware CORS and static security headers', async () =
   });
   assert.equal(assetRes.headers.get('X-Frame-Options'), 'DENY');
   assert.equal(assetRes.headers.get('X-Content-Type-Options'), 'nosniff');
-  assert.equal(assetRes.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.equal(assetRes.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
   assert.ok((assetRes.headers.get('Content-Security-Policy') || '').includes("script-src 'self'"));
 });
