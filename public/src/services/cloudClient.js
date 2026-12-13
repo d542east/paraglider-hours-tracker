@@ -173,10 +173,11 @@ export class CloudSyncClient {
       state: {
         pilot: localState.pilot || { username: '', displayName: '', country: '' },
         gliders: localState.isSampleData ? [] : localState.gliders || [],
+        reserves: localState.isSampleData ? [] : localState.reserves || [],
         maintenanceEvents: localState.isSampleData ? [] : localState.maintenanceEvents || [],
         flights: localState.isSampleData ? [] : localState.flights || [],
         flightOverrides: localState.isSampleData ? {} : localState.flightOverrides || {},
-        tombstones: localState.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
+        tombstones: localState.tombstones || { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
       },
     };
     const data = await this.request(session.serverUrl, '/api/cloud/sync', {
@@ -197,10 +198,11 @@ export class CloudSyncClient {
       state: {
         pilot: localState.pilot || { username: '', displayName: '', country: '' },
         gliders: localState.gliders || [],
+        reserves: localState.reserves || [],
         maintenanceEvents: localState.maintenanceEvents || [],
         flights: localState.flights || [],
         flightOverrides: localState.flightOverrides || {},
-        tombstones: localState.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
+        tombstones: localState.tombstones || { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
       },
     };
     const data = await this.request(session.serverUrl, '/api/cloud/replace', {
@@ -214,5 +216,12 @@ export class CloudSyncClient {
       lastCloudSyncAt: data.updatedAt || new Date().toISOString(),
     });
     return { session: nextSession, ...data };
+  }
+
+  async createSharedDossier(serverUrl, snapshot) {
+    return this.request(serverUrl || getDefaultServerUrl(), '/api/dossiers', {
+      method: 'POST',
+      body: { dossier: snapshot },
+    });
   }
 }

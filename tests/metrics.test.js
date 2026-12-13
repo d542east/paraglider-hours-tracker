@@ -174,3 +174,63 @@ test('sold wings suppress alerts and buildAirtimeSeries auto-anchors to latest f
   const siteSummary = computeSiteBreakdown(flights);
   assert.equal(siteSummary.mappedCount, 2);
 });
+
+test('computeReserveMetrics tracks strictly time-based repack status and feeds fleet summary', async () => {
+  const { computeReserveMetrics } = await import('../public/src/core/metrics.js');
+
+  const overdueReserve = {
+    id: 'res-1',
+    manufacturer: 'SKYWALK',
+    model: 'TAPA X-ALPS',
+    status: GLIDER_STATUS.ACTIVE,
+    manufactureDate: '2023-05-01',
+    lastRepackDate: '2025-10-01',
+    repackIntervalMonths: 12,
+    repackHistory: [{ date: '2025-10-01', packer: 'Loft A', notes: '' }],
+  };
+  const m1 = computeReserveMetrics(overdueReserve, NOW);
+  assert.equal(m1.overallAlert, ALERT_LEVEL.OVERDUE);
+  assert.equal(m1.nextDueDate, '2026-10-01');
+  assert.equal(m1.repackCount, 1);
+  assert.ok(m1.ageYears >= 3.5);
+
+  const dueSoonReserve = {
+    id: 'res-2',
+    manufacturer: 'OZONE',
+    model: 'Angel SQ Pro',
+    status: GLIDER_STATUS.ACTIVE,
+    manufactureDate: '2024-01-01',
+    lastRepackDate: '2026-07-01',
+    repackIntervalMonths: 6,
+    repackHistory: [{ date: '2026-07-01', packer: 'Self', notes: '' }],
+  };
+  const m2 = computeReserveMetrics(dueSoonReserve, NOW);
+  assert.equal(m2.overallAlert, ALERT_LEVEL.DUE_SOON);
+  assert.equal(m2.nextDueDate, '2027-01-01');
+
+  const okReserve = {
+    id: 'res-3',
+    manufacturer: 'Companion',
+    model: 'SQR Light',
+    status: GLIDER_STATUS.ACTIVE,
+    lastRepackDate: '2026-11-15',
+    repackIntervalMonths: 12,
+    repackHistory: [],
+  };
+  const m3 = computeReserveMetrics(okReserve, NOW);
+  assert.equal(m3.overallAlert, ALERT_LEVEL.OK);
+  assert.equal(m3.nextDueDate, '2027-11-15');
+
+  const soldReserve = {
+    ...overdueReserve,
+    id: 'res-4',
+    status: GLIDER_STATUS.SOLD,
+  };
+  const m4 = computeReserveMetrics(soldReserve, NOW);
+  assert.equal(m4.overallAlert, ALERT_LEVEL.NONE);
+
+  const summary = computeFleetSummary([], new Map(), NOW, [m1, m2, m3, m4]);
+  assert.equal(summary.reserveOverdueCount, 1);
+  assert.equal(summary.reserveDueSoonCount, 1);
+});
+

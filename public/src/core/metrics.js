@@ -605,7 +605,77 @@ export function computeGliderMetrics(glider, assignedFlights, maintenanceEvents,
   };
 }
 
-export function computeFleetSummary(gliders, metricsByGliderId, now = new Date()) {
+/**
+ * Strictly time-based reserve parachute repack evaluation.
+ * Standard intervals are 6 or 12 months from last repack date (or manufacture date if never repacked).
+ */
+export function computeReserveMetrics(reserve, now = new Date()) {
+  const history = [...(reserve.repackHistory || [])].sort(
+    (a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()
+  );
+  const lastRepackDate = reserve.lastRepackDate || history[0]?.date || null;
+  const baselineDate = lastRepackDate || reserve.manufactureDate || null;
+  const intervalMonths = Number(reserve.repackIntervalMonths) > 0 ? Number(reserve.repackIntervalMonths) : 12;
+  const monthsSince = monthsBetween(baselineDate, now);
+
+  let nextDueDate = null;
+  if (baselineDate) {
+    const d = new Date(baselineDate);
+    if (!Number.isNaN(d.getTime())) {
+      d.setUTCMonth(d.getUTCMonth() + Math.round(intervalMonths));
+      nextDueDate = d.toISOString().slice(0, 10);
+    }
+  }
+
+  let ageYears = null;
+  if (reserve.manufactureDate) {
+    const m = monthsBetween(reserve.manufactureDate, now);
+    ageYears = Math.round((m / 12) * 10) / 10;
+  }
+
+  const isTracked =
+    reserve.status !== GLIDER_STATUS.RETIRED &&
+    reserve.status !== GLIDER_STATUS.SOLD &&
+    reserve.status !== GLIDER_STATUS.DEMO;
+
+  const schedule = isTracked
+    ? evaluateMaintenanceSchedule({
+        hoursSince: 0,
+        monthsSince,
+        hourLimit: null,
+        monthLimit: intervalMonths,
+        warningRatio: 0.8,
+      })
+    : {
+        level: ALERT_LEVEL.NONE,
+        hoursSince: 0,
+        monthsSince: Math.round(monthsSince * 10) / 10,
+        hourLimit: null,
+        monthLimit: intervalMonths,
+        hourRatio: 0,
+        monthRatio: 0,
+        dominantTrigger: null,
+        dominantRatio: 0,
+        hoursRemaining: null,
+        monthsRemaining: null,
+      };
+
+  return {
+    reserveId: reserve.id,
+    lastRepackDate,
+    nextDueDate,
+    intervalMonths,
+    monthsSince: schedule.monthsSince,
+    monthsRemaining: schedule.monthsRemaining,
+    ageYears,
+    repackCount: history.length,
+    history,
+    repackStatus: schedule,
+    overallAlert: schedule.level,
+  };
+}
+
+export function computeFleetSummary(gliders, metricsByGliderId, now = new Date(), reserveMetricsList = []) {
   const currentSeason = getXContestSeason(now.toISOString());
   let activeCount = 0;
   let totalHours = 0;
@@ -628,6 +698,13 @@ export function computeFleetSummary(gliders, metricsByGliderId, now = new Date()
     else if (m.overallAlert === ALERT_LEVEL.DUE_SOON) dueSoonCount += 1;
   }
 
+  let reserveOverdueCount = 0;
+  let reserveDueSoonCount = 0;
+  for (const rm of reserveMetricsList || []) {
+    if (rm.overallAlert === ALERT_LEVEL.OVERDUE) reserveOverdueCount += 1;
+    else if (rm.overallAlert === ALERT_LEVEL.DUE_SOON) reserveDueSoonCount += 1;
+  }
+
   return {
     currentSeason,
     totalGliders: gliders.length,
@@ -637,5 +714,7 @@ export function computeFleetSummary(gliders, metricsByGliderId, now = new Date()
     totalFlights,
     overdueCount,
     dueSoonCount,
+    reserveOverdueCount,
+    reserveDueSoonCount,
   };
 }

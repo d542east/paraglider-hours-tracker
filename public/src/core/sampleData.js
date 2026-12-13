@@ -139,6 +139,58 @@ export function createSampleState() {
         notes: 'Sold in March 2025 with fresh laser trim and 285 s JDC porosity test.',
       },
     ],
+    reserves: [
+      {
+        id: 'res-tapa-105',
+        manufacturer: 'SKYWALK',
+        model: 'TAPA X-ALPS',
+        size: '105 (max 105 kg)',
+        harness: 'Advance Lightness 4',
+        serialNumber: 'SW-TX-2024-8821',
+        manufactureDate: '2024-03-15',
+        lastRepackDate: '2026-03-20',
+        repackIntervalMonths: 12,
+        packer: 'Cascade Paragliding Loft',
+        status: GLIDER_STATUS.ACTIVE,
+        notes: 'Square ultralight reserve. Compatibility throw test passed.',
+        repackHistory: [
+          {
+            id: 'rp-2',
+            date: '2026-03-20',
+            packer: 'Cascade Paragliding Loft',
+            notes: 'Annual dry repack + container pin check.',
+          },
+          {
+            id: 'rp-1',
+            date: '2025-03-18',
+            packer: 'Cascade Paragliding Loft',
+            notes: 'Initial repack and harness compatibility check.',
+          },
+        ],
+      },
+      {
+        id: 'res-angel-sq',
+        manufacturer: 'OZONE',
+        model: 'Angel SQ Pro',
+        size: '100 (max 100 kg)',
+        harness: 'Supair Radical 4 (Hike & Fly)',
+        serialNumber: 'OZ-ASQ-2023-4190',
+        manufactureDate: '2023-06-01',
+        lastRepackDate: '2026-01-12',
+        repackIntervalMonths: 12,
+        packer: 'Self / Club Repack Clinic',
+        status: GLIDER_STATUS.ACTIVE,
+        notes: 'Stored dry indoors between alpine trips.',
+        repackHistory: [
+          {
+            id: 'rp-3',
+            date: '2026-01-12',
+            packer: 'Club Repack Clinic',
+            notes: 'Aired 24h and repacked with fresh rubber bands.',
+          },
+        ],
+      },
+    ],
     maintenanceEvents: [
       {
         id: 'ev-1',

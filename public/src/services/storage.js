@@ -20,7 +20,11 @@ export class TrackerStorage {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.gliders) && Array.isArray(parsed.flights)) {
-          return parsed;
+          return {
+            reserves: [],
+            ...parsed,
+            reserves: Array.isArray(parsed.reserves) ? parsed.reserves : [],
+          };
         }
       }
     } catch {
@@ -48,6 +52,7 @@ export class TrackerStorage {
         syncConfig: state.syncConfig,
         pilot: state.pilot,
         gliders: state.gliders,
+        reserves: state.reserves || [],
         maintenanceEvents: state.maintenanceEvents,
         flights: state.flights,
         flightOverrides: state.flightOverrides || {},
@@ -66,10 +71,11 @@ export class TrackerStorage {
       },
       pilot: backup.pilot || { username: '', displayName: '', country: '' },
       gliders: Array.isArray(backup.gliders) ? backup.gliders : [],
+      reserves: Array.isArray(backup.reserves) ? backup.reserves : [],
       maintenanceEvents: Array.isArray(backup.maintenanceEvents) ? backup.maintenanceEvents : [],
       flights: Array.isArray(backup.flights) ? backup.flights : [],
       flightOverrides: backup.flightOverrides || {},
-      tombstones: backup.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
+      tombstones: backup.tombstones || { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
     };
     return this.save(next);
   }
@@ -81,15 +87,17 @@ export class TrackerStorage {
             ...state,
             isSampleData: false,
             gliders: [],
+            reserves: [],
             maintenanceEvents: [],
             flights: [],
             flightOverrides: {},
-            tombstones: { gliders: {}, flights: {}, maintenanceEvents: {} },
+            tombstones: { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
           }
         : {
             ...state,
             isSampleData: false,
-            tombstones: state.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
+            reserves: Array.isArray(state.reserves) ? state.reserves : [],
+            tombstones: state.tombstones || { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
           };
 
     const merged = mergeFlightsDeduplicated(baseState.flights, incomingFlights);
@@ -104,10 +112,11 @@ export class TrackerStorage {
       isSampleData: false,
       pilot: cloudState.pilot || state.pilot || { username: '', displayName: '', country: '' },
       gliders: Array.isArray(cloudState.gliders) ? cloudState.gliders : [],
+      reserves: Array.isArray(cloudState.reserves) ? cloudState.reserves : [],
       maintenanceEvents: Array.isArray(cloudState.maintenanceEvents) ? cloudState.maintenanceEvents : [],
       flights: Array.isArray(cloudState.flights) ? cloudState.flights : [],
       flightOverrides: cloudState.flightOverrides || {},
-      tombstones: cloudState.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
+      tombstones: cloudState.tombstones || { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
     };
     return this.save(next);
   }
@@ -125,10 +134,11 @@ export class TrackerStorage {
       },
       pilot: { username: '', displayName: '', country: '' },
       gliders: [],
+      reserves: [],
       maintenanceEvents: [],
       flights: [],
       flightOverrides: {},
-      tombstones: { gliders: {}, flights: {}, maintenanceEvents: {} },
+      tombstones: { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
     });
   }
 }

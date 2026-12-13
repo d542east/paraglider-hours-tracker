@@ -4,6 +4,7 @@
  */
 
 import { corsHeaders, handleCloudApiRequest } from './cloudSync.js';
+import { handleDossierApiRequest, handlePublicDossierPage } from './dossiers.js';
 
 const STATIC_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -43,8 +44,17 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request, env) });
     }
 
+    if (url.pathname === '/api/dossiers') {
+      return handleDossierApiRequest(request, env);
+    }
+
     if (url.pathname.startsWith('/api/')) {
       return handleCloudApiRequest(request, env);
+    }
+
+    const dossierMatch = /^\/dossier\/([A-Za-z0-9_-]{12,64})\/?$/.exec(url.pathname);
+    if (dossierMatch) {
+      return handlePublicDossierPage(request, env, dossierMatch[1], STATIC_SECURITY_HEADERS);
     }
 
     if (env && env.ASSETS) {

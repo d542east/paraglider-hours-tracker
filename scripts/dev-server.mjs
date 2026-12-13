@@ -77,7 +77,7 @@ async function handleApi(req, res) {
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = req.url || '/';
-    if (reqUrl.startsWith('/api/')) {
+    if (reqUrl.startsWith('/api/') || reqUrl.startsWith('/dossier/')) {
       await handleApi(req, res);
       return;
     }

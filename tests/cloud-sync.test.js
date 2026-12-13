@@ -364,3 +364,118 @@ test('Worker enforces origin-aware CORS and static security headers', async () =
   assert.equal(assetRes.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
   assert.ok((assetRes.headers.get('Content-Security-Policy') || '').includes("script-src 'self'"));
 });
+
+test('mergePilotStates merges reserves and respects reserve tombstones', () => {
+  const serverState = {
+    reserves: [
+      { id: 'r1', manufacturer: 'SKYWALK', model: 'TAPA', lastRepackDate: '2025-10-01', updatedAt: '2026-01-01T00:00:00Z' },
+      { id: 'r-old', manufacturer: 'OLD', model: 'Round', lastRepackDate: '2020-01-01', updatedAt: '2025-01-01T00:00:00Z' },
+    ],
+    tombstones: { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
+  };
+  const clientState = {
+    reserves: [
+      { id: 'r1', manufacturer: 'SKYWALK', model: 'TAPA', lastRepackDate: '2026-12-01', updatedAt: '2026-12-02T00:00:00Z' },
+      { id: 'r2', manufacturer: 'OZONE', model: 'Angel SQ', lastRepackDate: '2026-11-01', updatedAt: '2026-11-01T00:00:00Z' },
+    ],
+    tombstones: {
+      gliders: {},
+      reserves: { 'r-old': '2026-06-01T00:00:00Z' },
+      flights: {},
+      maintenanceEvents: {},
+    },
+  };
+
+  const { state, stats } = mergePilotStates(serverState, clientState);
+  assert.equal(state.reserves.length, 2);
+  assert.equal(stats.totalReserves, 2);
+  assert.equal(state.reserves.find((r) => r.id === 'r1').lastRepackDate, '2026-12-01');
+  assert.equal(state.reserves.find((r) => r.id === 'r-old'), undefined);
+});
+
+test('Shareable resale dossier API creates public read-only page with OG tags, rate limits, and handles 404', async () => {
+  const { default: worker } = await import('../worker/index.js');
+  const db = createLocalD1();
+  const env = { DB: db };
+
+  // Create a dossier
+  const createRes = await worker.fetch(
+    new Request('https://wingtracker.example/api/dossiers', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.77',
+      },
+      body: JSON.stringify({
+        dossier: {
+          manufacturer: 'AirDesign',
+          model: 'Volt 5',
+          size: 'SM',
+          faiClass: 'EN-C',
+          serialNumber: 'AD-V5-1234',
+          status: 'active',
+          pilotLabel: 'd542east',
+          summary: {
+            totalHours: 84.5,
+            loggedHours: 80.5,
+            baselineHours: 0,
+            groundHandlingHours: 4,
+            flightCount: 42,
+            totalDistanceKm: 1850,
+            porositySec: 265,
+            porosityDate: '2026-09-10',
+            porosityRating: 'Good',
+            trimStatus: 'ok',
+            trimStatusLabel: 'Current',
+            hoursSinceTrim: 12.5,
+            trimIntervalHours: 40,
+            lastTrimDate: '2026-09-10',
+          },
+          events: [
+            { date: '2026-09-10', typeLabel: 'Line Trim Check', provider: 'Cloud 9 Loft', porositySec: 265, notes: 'All within 5mm' },
+          ],
+          bySeason: [{ season: '2026', flights: 42, hours: 80.5, distanceKm: 1850 }],
+          sites: [{ name: 'Tiger Mountain (US)', flights: 20, hours: 38.2 }],
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.ok(created.token && created.url.startsWith('https://wingtracker.example/dossier/'));
+
+  // Fetch the public read-only HTML page
+  const pageRes = await worker.fetch(new Request(created.url), env);
+  assert.equal(pageRes.status, 200);
+  assert.ok((pageRes.headers.get('Content-Type') || '').includes('text/html'));
+  assert.ok((pageRes.headers.get('Content-Security-Policy') || '').includes("script-src 'self'"));
+  const html = await pageRes.text();
+  assert.ok(html.includes('AirDesign Volt 5 (SM)'));
+  assert.ok(html.includes('84.5 h'));
+  assert.ok(html.includes('265s'));
+  assert.ok(html.includes('og:title'));
+  assert.ok(html.includes('/src/dossier-print.js'));
+
+  // Missing token -> 404 HTML
+  const missingRes = await worker.fetch(
+    new Request('https://wingtracker.example/dossier/nonexistentToken12345'),
+    env
+  );
+  assert.equal(missingRes.status, 404);
+
+  // Oversized payload -> 413
+  const hugeRes = await worker.fetch(
+    new Request('https://wingtracker.example/api/dossiers', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.78',
+      },
+      body: JSON.stringify({ model: 'Huge', notes: 'x'.repeat(70 * 1024) }),
+    }),
+    env
+  );
+  assert.equal(hugeRes.status, 413);
+});
+

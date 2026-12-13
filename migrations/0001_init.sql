@@ -36,3 +36,11 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 );
 
 CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits(reset_at);
+
+CREATE TABLE IF NOT EXISTS shared_dossiers (
+  token TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+

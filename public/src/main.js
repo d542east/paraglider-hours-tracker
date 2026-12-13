@@ -7,6 +7,7 @@ import {
   GLIDER_STATUS,
   computeFleetSummary,
   computeGliderMetrics,
+  computeReserveMetrics,
   getXContestSeason,
   shiftAirtimeAnchor,
 } from './core/metrics.js';
@@ -20,7 +21,10 @@ import {
 import { TrackerStorage } from './services/storage.js';
 import { buildBookmarkletHref, decodeBookmarkletHash } from './services/bookmarklet.js';
 import { CloudSyncClient } from './services/cloudClient.js';
-import { buildPrintableDossierHtml } from './ui/dossier.js';
+import {
+  buildPrintableDossierHtml,
+  buildShareableDossierSnapshot,
+} from './ui/dossier.js';
 import { mountSiteMap } from './ui/siteMap.js';
 import {
   renderBookmarkletPanel,
@@ -31,6 +35,11 @@ import {
   renderImportBackupModal,
   renderMaintenanceModal,
   renderQuickLogModal,
+  renderRepackModal,
+  renderReserveCard,
+  renderReserveFormModal,
+  renderReserveHistoryModal,
+  renderShareDossierModal,
   renderSummaryStrip,
   renderToolbar,
   renderTopbar,
@@ -131,6 +140,7 @@ async function runCloudSync({ silent = false, replace = false } = {}) {
     cloudSession = res.session;
     const remoteHasData =
       (res.state?.gliders?.length || 0) > 0 ||
+      (res.state?.reserves?.length || 0) > 0 ||
       (res.state?.flights?.length || 0) > 0 ||
       (res.state?.maintenanceEvents?.length || 0) > 0;
 
@@ -190,8 +200,18 @@ function computeModel() {
     );
   }
 
-  const summary = computeFleetSummary(state.gliders, metricsByGliderId, now);
-  return { metricsByGliderId, unassignedModels, summary };
+  const metricsByReserveId = new Map();
+  for (const r of state.reserves || []) {
+    metricsByReserveId.set(r.id, computeReserveMetrics(r, now));
+  }
+
+  const summary = computeFleetSummary(
+    state.gliders,
+    metricsByGliderId,
+    now,
+    [...metricsByReserveId.values()]
+  );
+  return { metricsByGliderId, metricsByReserveId, unassignedModels, summary };
 }
 
 function filterAndSort(metricsByGliderId) {
@@ -210,6 +230,7 @@ function filterAndSort(metricsByGliderId) {
     attention: items.filter(
       (i) => i.metrics.overallAlert === ALERT_LEVEL.OVERDUE || i.metrics.overallAlert === ALERT_LEVEL.DUE_SOON
     ).length,
+    reserves: (state.reserves || []).length,
   };
 
   const filtered = items.filter(({ glider, metrics }) => {
@@ -249,11 +270,37 @@ function render() {
     activeSiteMap = null;
   }
 
-  const { metricsByGliderId, unassignedModels, summary } = computeModel();
+  const { metricsByGliderId, metricsByReserveId, unassignedModels, summary } = computeModel();
   const { filtered, counts } = filterAndSort(metricsByGliderId);
 
   let fleetHtml = '';
-  if (filtered.length === 0) {
+  if (ui.filter === 'reserves') {
+    const reserves = [...(state.reserves || [])];
+    const sev = { overdue: 3, due_soon: 2, ok: 1, none: 0 };
+    reserves.sort((a, b) => {
+      const ma = metricsByReserveId.get(a.id);
+      const mb = metricsByReserveId.get(b.id);
+      const diff = (sev[mb?.overallAlert] || 0) - (sev[ma?.overallAlert] || 0);
+      if (diff !== 0) return diff;
+      return String(ma?.nextDueDate || '9999').localeCompare(String(mb?.nextDueDate || '9999'));
+    });
+
+    if (reserves.length === 0) {
+      fleetHtml = `
+        <div class="empty">
+          <h3>No reserve parachutes tracked yet</h3>
+          <p>Add your reserve(s) to get time-based repack reminders on a 6- or 12-month schedule.</p>
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <button type="button" class="btn btn-primary" data-action="open-add-reserve">+ Add Reserve</button>
+          </div>
+        </div>
+      `;
+    } else {
+      fleetHtml = `<section class="grid" aria-label="Reserve parachutes">${reserves
+        .map((r) => renderReserveCard(r, metricsByReserveId.get(r.id)))
+        .join('')}</section>`;
+    }
+  } else if (filtered.length === 0) {
     fleetHtml = `
       <div class="empty">
         <h3>No wings in this view</h3>
@@ -297,6 +344,17 @@ function render() {
     } else if (m.type === 'maintenance') {
       const g = state.gliders.find((x) => x.id === m.gliderId);
       if (g) modalHtml = renderMaintenanceModal(g);
+    } else if (m.type === 'reserveForm') {
+      modalHtml = renderReserveFormModal(m.reserve || null);
+    } else if (m.type === 'repack') {
+      const r = (state.reserves || []).find((x) => x.id === m.reserveId);
+      if (r) modalHtml = renderRepackModal(r);
+    } else if (m.type === 'reserveHistory') {
+      const r = (state.reserves || []).find((x) => x.id === m.reserveId);
+      const rm = r ? metricsByReserveId.get(r.id) : null;
+      if (r && rm) modalHtml = renderReserveHistoryModal(r, rm);
+    } else if (m.type === 'shareDossier') {
+      modalHtml = renderShareDossierModal(m);
     } else if (m.type === 'quickLog') {
       modalHtml = renderQuickLogModal(state.gliders);
     } else if (m.type === 'import') {
@@ -740,6 +798,111 @@ rootEl.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'share-dossier') {
+    const g = state.gliders.find((x) => x.id === el.dataset.gliderId);
+    const { metricsByGliderId } = computeModel();
+    const metrics = g ? metricsByGliderId.get(g.id) : null;
+    if (!g || !metrics) return;
+
+    ui.modal = { type: 'shareDossier', loading: true, url: '', error: null };
+    render();
+
+    const snapshot = buildShareableDossierSnapshot(g, metrics, state.pilot);
+    const serverUrl = cloudSession?.serverUrl || window.location.origin;
+    cloud
+      .createSharedDossier(serverUrl, snapshot)
+      .then((res) => {
+        ui.modal = { type: 'shareDossier', loading: false, url: res.url, error: null };
+        render();
+      })
+      .catch((err) => {
+        ui.modal = {
+          type: 'shareDossier',
+          loading: false,
+          url: '',
+          error: err.message || 'Could not create shareable link.',
+        };
+        render();
+      });
+    return;
+  }
+
+  if (action === 'copy-share-url') {
+    const input = document.getElementById('share-dossier-url');
+    const urlText = input?.value || ui.modal?.url || '';
+    if (!urlText) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard
+        .writeText(urlText)
+        .then(() => showToast('Shareable dossier link copied to clipboard.'))
+        .catch(() => window.prompt('Copy this shareable link:', urlText));
+    } else {
+      window.prompt('Copy this shareable link:', urlText);
+    }
+    return;
+  }
+
+  if (action === 'open-add-reserve') {
+    ui.modal = { type: 'reserveForm', reserve: null };
+    render();
+    return;
+  }
+
+  if (action === 'open-edit-reserve') {
+    const r = (state.reserves || []).find((x) => x.id === el.dataset.reserveId);
+    if (r) {
+      ui.modal = { type: 'reserveForm', reserve: r };
+      render();
+    }
+    return;
+  }
+
+  if (action === 'open-repack') {
+    ui.modal = { type: 'repack', reserveId: el.dataset.reserveId };
+    render();
+    return;
+  }
+
+  if (action === 'open-reserve-history') {
+    ui.modal = { type: 'reserveHistory', reserveId: el.dataset.reserveId };
+    render();
+    return;
+  }
+
+  if (action === 'delete-reserve') {
+    const id = el.dataset.reserveId;
+    const nowIso = new Date().toISOString();
+    state.tombstones = state.tombstones || { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} };
+    state.tombstones.reserves = state.tombstones.reserves || {};
+    state.tombstones.reserves[id] = nowIso;
+    state.reserves = (state.reserves || []).filter((r) => r.id !== id);
+    ui.modal = null;
+    storage.save(state);
+    scheduleCloudSync();
+    showToast('Reserve removed.');
+    return;
+  }
+
+  if (action === 'delete-repack') {
+    const id = el.dataset.reserveId;
+    const idx = Number(el.dataset.repackIdx);
+    const r = (state.reserves || []).find((x) => x.id === id);
+    if (r && Number.isInteger(idx)) {
+      const sorted = [...(r.repackHistory || [])].sort(
+        (a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()
+      );
+      sorted.splice(idx, 1);
+      r.repackHistory = sorted;
+      r.lastRepackDate = sorted[0]?.date || null;
+      r.updatedAt = new Date().toISOString();
+      state.isSampleData = false;
+      storage.save(state);
+      scheduleCloudSync();
+      showToast('Repack entry removed.');
+    }
+    return;
+  }
+
   if (action === 'download-backup') {
     const json = storage.exportBackupJson(state);
     const blob = new Blob([json], { type: 'application/json' });
@@ -973,6 +1136,72 @@ rootEl.addEventListener('submit', async (e) => {
     storage.save(state);
     scheduleCloudSync();
     showToast('Service logged and maintenance timers updated.');
+    return;
+  }
+
+  if (form.dataset.form === 'reserve') {
+    const id = form.dataset.reserveId;
+    const nowIso = new Date().toISOString();
+    const lastRepackDate = String(fd.get('lastRepackDate') || '').trim() || null;
+    const payload = {
+      manufacturer: String(fd.get('manufacturer') || '').trim(),
+      model: String(fd.get('model') || '').trim(),
+      size: String(fd.get('size') || '').trim(),
+      harness: String(fd.get('harness') || '').trim(),
+      serialNumber: String(fd.get('serialNumber') || '').trim(),
+      manufactureDate: String(fd.get('manufactureDate') || '').trim() || null,
+      lastRepackDate,
+      repackIntervalMonths: Math.max(1, Number(fd.get('repackIntervalMonths')) || 12),
+      status: String(fd.get('status') || GLIDER_STATUS.ACTIVE),
+      notes: String(fd.get('notes') || '').trim(),
+      updatedAt: nowIso,
+    };
+
+    state.reserves = state.reserves || [];
+    state.isSampleData = false;
+    if (id) {
+      state.reserves = state.reserves.map((r) => (r.id === id ? { ...r, ...payload } : r));
+      ui.modal = null;
+      storage.save(state);
+      scheduleCloudSync();
+      showToast(`Updated ${payload.manufacturer} ${payload.model}.`);
+    } else {
+      const newId = `reserve-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const initialHistory = lastRepackDate
+        ? [{ date: lastRepackDate, packer: '', notes: 'Initial repack date recorded.' }]
+        : [];
+      state.reserves.unshift({
+        id: newId,
+        repackHistory: initialHistory,
+        ...payload,
+      });
+      ui.filter = 'reserves';
+      ui.modal = null;
+      storage.save(state);
+      scheduleCloudSync();
+      showToast(`Added reserve ${payload.manufacturer} ${payload.model}.`);
+    }
+    return;
+  }
+
+  if (form.dataset.form === 'repack') {
+    const reserveId = form.dataset.reserveId;
+    const r = (state.reserves || []).find((x) => x.id === reserveId);
+    if (!r) return;
+    const date = String(fd.get('date') || new Date().toISOString().slice(0, 10));
+    const packer = String(fd.get('packer') || '').trim();
+    const notes = String(fd.get('notes') || '').trim();
+    r.repackHistory = [
+      { date, packer, notes },
+      ...(r.repackHistory || []),
+    ].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    r.lastRepackDate = r.repackHistory[0]?.date || date;
+    r.updatedAt = new Date().toISOString();
+    state.isSampleData = false;
+    ui.modal = null;
+    storage.save(state);
+    scheduleCloudSync();
+    showToast(`Logged repack for ${r.manufacturer} ${r.model}.`);
   }
 });
 

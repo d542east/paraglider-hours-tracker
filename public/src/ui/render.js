@@ -259,18 +259,26 @@ export function renderBookmarkletPanel(state, ui, bookmarkletHref) {
 }
 
 export function renderSummaryStrip(summary) {
-  let healthText = 'All wings airworthy';
+  const totalOverdue = (summary.overdueCount || 0) + (summary.reserveOverdueCount || 0);
+  const totalDueSoon = (summary.dueSoonCount || 0) + (summary.reserveDueSoonCount || 0);
+
+  let healthText = 'All gear current';
   let healthClass = 'badge-ok';
-  if (summary.overdueCount > 0) {
-    healthText = `${summary.overdueCount} overdue${summary.dueSoonCount > 0 ? ` · ${summary.dueSoonCount} due soon` : ''}`;
+  if (totalOverdue > 0) {
+    healthText = `${totalOverdue} overdue${totalDueSoon > 0 ? ` · ${totalDueSoon} due soon` : ''}`;
     healthClass = 'badge-overdue';
-  } else if (summary.dueSoonCount > 0) {
-    healthText = `${summary.dueSoonCount} service soon`;
+  } else if (totalDueSoon > 0) {
+    healthText = `${totalDueSoon} service soon`;
     healthClass = 'badge-due_soon';
   } else if (summary.activeCount === 0) {
     healthText = 'No active wings';
     healthClass = 'badge-neutral';
   }
+
+  const reserveNote =
+    (summary.reserveOverdueCount || 0) > 0 || (summary.reserveDueSoonCount || 0) > 0
+      ? `Includes ${summary.reserveOverdueCount || 0} reserve overdue, ${summary.reserveDueSoonCount || 0} due soon`
+      : 'Wings (hrs/mo) & reserves (time)';
 
   return `
     <section class="summary-strip" aria-label="Fleet summary">
@@ -292,7 +300,7 @@ export function renderSummaryStrip(summary) {
       <div class="stat-card">
         <span class="stat-label">Maintenance Health</span>
         <div style="margin-top:4px;"><span class="badge ${healthClass}">${esc(healthText)}</span></div>
-        <span class="stat-sub">Dual-trigger: hours or months</span>
+        <span class="stat-sub">${esc(reserveNote)}</span>
       </div>
     </section>
   `;
@@ -330,11 +338,14 @@ export function renderToolbar(ui, counts) {
     { id: 'attention', label: `Attention (${counts.attention})` },
     { id: 'sold', label: `Sold (${counts.sold})` },
     { id: 'retired', label: `Retired (${counts.retired})` },
+    { id: 'reserves', label: `Reserves (${counts.reserves ?? 0})` },
   ];
+
+  const isReserves = ui.filter === 'reserves';
 
   return `
     <div class="toolbar">
-      <div class="tabs" role="tablist" aria-label="Filter wings">
+      <div class="tabs" role="tablist" aria-label="Filter gear">
         ${filters
           .map(
             (f) => `
@@ -345,16 +356,20 @@ export function renderToolbar(ui, counts) {
           .join('')}
       </div>
       <div class="toolbar-right">
-        <select id="sort-select" class="select" data-action="set-sort" aria-label="Sort wings">
-          <option value="attention" ${ui.sort === 'attention' ? 'selected' : ''}>Sort: Maintenance priority</option>
-          <option value="hours" ${ui.sort === 'hours' ? 'selected' : ''}>Sort: Most wear hours</option>
-          <option value="recent" ${ui.sort === 'recent' ? 'selected' : ''}>Sort: Most recently flown</option>
-          <option value="name" ${ui.sort === 'name' ? 'selected' : ''}>Sort: Wing name</option>
-        </select>
-        <div class="tabs" role="group" aria-label="View mode">
-          <button type="button" class="tab ${ui.viewMode === 'cards' ? 'is-active' : ''}" data-action="set-view" data-view="cards">Cards</button>
-          <button type="button" class="tab ${ui.viewMode === 'table' ? 'is-active' : ''}" data-action="set-view" data-view="table">Table</button>
-        </div>
+        ${
+          isReserves
+            ? `<button type="button" id="btn-add-reserve" class="btn btn-primary btn-sm" data-action="open-add-reserve">+ Add Reserve</button>`
+            : `<select id="sort-select" class="select" data-action="set-sort" aria-label="Sort wings">
+                <option value="attention" ${ui.sort === 'attention' ? 'selected' : ''}>Sort: Maintenance priority</option>
+                <option value="hours" ${ui.sort === 'hours' ? 'selected' : ''}>Sort: Most wear hours</option>
+                <option value="recent" ${ui.sort === 'recent' ? 'selected' : ''}>Sort: Most recently flown</option>
+                <option value="name" ${ui.sort === 'name' ? 'selected' : ''}>Sort: Wing name</option>
+              </select>
+              <div class="tabs" role="group" aria-label="View mode">
+                <button type="button" class="tab ${ui.viewMode === 'cards' ? 'is-active' : ''}" data-action="set-view" data-view="cards">Cards</button>
+                <button type="button" class="tab ${ui.viewMode === 'table' ? 'is-active' : ''}" data-action="set-view" data-view="table">Table</button>
+              </div>`
+        }
       </div>
     </div>
   `;
@@ -782,7 +797,8 @@ export function renderDetailDrawer(glider, metrics, allGliders, activeTab, detai
           <div class="tabs">
             ${tabs.map((tb) => `<button type="button" class="tab ${activeTab === tb.id ? 'is-active' : ''}" data-action="set-detail-tab" data-tab="${tb.id}">${esc(tb.label)}</button>`).join('')}
           </div>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="btn-share-dossier" class="btn btn-sm btn-primary" data-action="share-dossier" data-glider-id="${esc(glider.id)}">Share Link</button>
             <button type="button" class="btn btn-sm" data-action="export-dossier" data-glider-id="${esc(glider.id)}">Print Dossier</button>
             <button type="button" class="btn btn-sm" data-action="open-edit-glider" data-glider-id="${esc(glider.id)}">Edit Wing</button>
           </div>
@@ -1235,3 +1251,342 @@ export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid = false
     </div>
   `;
 }
+
+function reserveBadgeHtml(reserve, metrics) {
+  if (reserve.status === GLIDER_STATUS.SOLD) {
+    return `<span class="badge badge-sold">Sold</span>`;
+  }
+  if (reserve.status === GLIDER_STATUS.RETIRED) {
+    return `<span class="badge badge-neutral">Retired</span>`;
+  }
+  const map = {
+    [ALERT_LEVEL.OK]: 'Packed / Current',
+    [ALERT_LEVEL.DUE_SOON]: 'Repack Soon',
+    [ALERT_LEVEL.OVERDUE]: 'Repack Overdue',
+    [ALERT_LEVEL.NONE]: 'Untracked',
+  };
+  return `<span class="badge badge-${esc(metrics.overallAlert)}">${esc(map[metrics.overallAlert] || 'Tracked')}</span>`;
+}
+
+export function renderReserveCard(reserve, metrics) {
+  const isMuted = reserve.status === GLIDER_STATUS.RETIRED || reserve.status === GLIDER_STATUS.SOLD;
+  const pct = Math.min(100, Math.round((metrics.repackStatus?.dominantRatio || 0) * 100));
+  const mSince = Number(metrics.monthsSince || 0);
+  const mLimit = Number(metrics.intervalMonths || 12);
+  const overTxt =
+    metrics.overallAlert === ALERT_LEVEL.OVERDUE && metrics.monthsRemaining !== null
+      ? ` (${Math.abs(metrics.monthsRemaining).toFixed(1)} mo over)`
+      : metrics.monthsRemaining !== null && metrics.monthsRemaining > 0
+      ? ` (${metrics.monthsRemaining.toFixed(1)} mo left)`
+      : '';
+
+  const subParts = [
+    reserve.harness ? `In ${reserve.harness}` : null,
+    reserve.size || null,
+    reserve.serialNumber ? `S/N ${reserve.serialNumber}` : null,
+  ].filter(Boolean);
+
+  return `
+    <article class="card ${isMuted ? 'is-muted-status' : ''}">
+      <div class="card-head">
+        <div class="card-identity">
+          <span class="wing-emblem" title="Reserve Parachute">
+            <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+              <path d="M5 16 C5 8, 27 8, 27 16 Z" fill="rgba(249,115,22,0.18)" stroke="#f97316" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M8 16 L16 26 L24 16 M13 16 L16 26 L19 16" stroke="#cbd5e1" stroke-width="1.5" fill="none" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <div style="min-width:0;">
+            <h2 class="card-model">
+              ${esc(reserve.manufacturer)} ${esc(reserve.model)}
+              <span class="class-tag">${mLimit} mo</span>
+            </h2>
+            <div class="card-meta">${esc(subParts.join(' · ') || statusLabel(reserve.status))}</div>
+          </div>
+        </div>
+        ${reserveBadgeHtml(reserve, metrics)}
+      </div>
+
+      <div class="hours-band">
+        <div>
+          <div class="hours-figure mono">${esc(metrics.nextDueDate || 'Not set')}</div>
+          <div class="hours-caption num">Next repack due</div>
+        </div>
+        <div class="mini-stats">
+          <div class="mini-stat">
+            <span class="mini-stat-val mono">${esc(metrics.lastRepackDate || 'Never')}</span>
+            <span class="mini-stat-lbl">Last Repack</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-stat-val num">${metrics.ageYears !== null ? `${metrics.ageYears.toFixed(1)} yr` : '—'}</span>
+            <span class="mini-stat-lbl">Age</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-stat-val num">${metrics.repackCount}</span>
+            <span class="mini-stat-lbl">Repacks</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="schedules">
+        <div class="meter">
+          <div class="meter-header">
+            <span class="meter-label">Repack Interval (time-based)</span>
+            <span class="meter-reading num"><strong>${mSince.toFixed(1)}</strong> / ${mLimit} mo${esc(overTxt)}</span>
+          </div>
+          <div class="track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Repack Interval">
+            <div class="fill fill-${esc(metrics.overallAlert)}" style="width:${pct}%"></div>
+          </div>
+        </div>
+      </div>
+
+      ${reserve.notes ? `<div class="hint" style="margin-top:-4px;">${esc(reserve.notes)}</div>` : ''}
+
+      <div class="card-footer">
+        <div class="card-footer-meta num">
+          ${reserve.manufactureDate ? `<span>Mfg: <strong style="color:var(--ink);">${esc(reserve.manufactureDate)}</strong></span>` : `<span>${esc(statusLabel(reserve.status))}</span>`}
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-sm" data-action="open-reserve-history" data-reserve-id="${esc(reserve.id)}">History (${metrics.repackCount})</button>
+          <button type="button" class="btn btn-sm" data-action="open-edit-reserve" data-reserve-id="${esc(reserve.id)}">Edit</button>
+          <button type="button" class="btn btn-sm btn-primary" data-action="open-repack" data-reserve-id="${esc(reserve.id)}">Log Repack</button>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+export function renderReserveFormModal(reserve = null) {
+  const isEdit = Boolean(reserve && reserve.id);
+  const today = new Date().toISOString().slice(0, 10);
+  const r = reserve || {
+    manufacturer: '',
+    model: '',
+    size: '',
+    harness: '',
+    serialNumber: '',
+    manufactureDate: '',
+    lastRepackDate: today,
+    repackIntervalMonths: 12,
+    status: GLIDER_STATUS.ACTIVE,
+    notes: '',
+  };
+
+  return `
+    <div class="overlay" data-action="close-overlay">
+      <div class="modal" role="dialog" aria-modal="true" data-stop-propagation="true">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">${isEdit ? 'Edit Reserve Parachute' : 'Add Reserve Parachute'}</h2>
+            <p class="modal-sub">Strictly time-based repack reminders (typically 6 or 12 months).</p>
+          </div>
+          <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
+        </div>
+
+        <form id="reserve-form" data-form="reserve" data-reserve-id="${esc(r.id || '')}">
+          <div class="modal-body">
+            <div class="form-grid">
+              <div class="field">
+                <label class="label" for="r-mfr">Manufacturer *</label>
+                <input class="input" id="r-mfr" name="manufacturer" required placeholder="e.g. SKYWALK, OZONE, Companion" value="${esc(r.manufacturer)}" />
+              </div>
+              <div class="field">
+                <label class="label" for="r-model">Model *</label>
+                <input class="input" id="r-model" name="model" required placeholder="e.g. TAPA X-ALPS, Angel SQ Pro" value="${esc(r.model)}" />
+              </div>
+              <div class="field">
+                <label class="label" for="r-size">Size / Max Load</label>
+                <input class="input" id="r-size" name="size" placeholder="e.g. 105 kg" value="${esc(r.size || '')}" />
+              </div>
+              <div class="field">
+                <label class="label" for="r-harness">Installed in Harness</label>
+                <input class="input" id="r-harness" name="harness" placeholder="e.g. Advance Lightness 4" value="${esc(r.harness || '')}" />
+              </div>
+              <div class="field">
+                <label class="label" for="r-interval">Repack Interval (months) *</label>
+                <select class="input" id="r-interval" name="repackIntervalMonths">
+                  <option value="6" ${Number(r.repackIntervalMonths) === 6 ? 'selected' : ''}>6 months (standard / humid climate)</option>
+                  <option value="12" ${Number(r.repackIntervalMonths) === 12 || !r.repackIntervalMonths ? 'selected' : ''}>12 months (annual)</option>
+                  <option value="4" ${Number(r.repackIntervalMonths) === 4 ? 'selected' : ''}>4 months (competition / heavy use)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="label" for="r-status">Status</label>
+                <select class="input" id="r-status" name="status">
+                  <option value="active" ${r.status === 'active' ? 'selected' : ''}>Active</option>
+                  <option value="backup" ${r.status === 'backup' ? 'selected' : ''}>Backup / Second Harness</option>
+                  <option value="sold" ${r.status === 'sold' ? 'selected' : ''}>Sold</option>
+                  <option value="retired" ${r.status === 'retired' ? 'selected' : ''}>Retired (Past 10-12 yr service life)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="label" for="r-last-repack">Last Repack Date</label>
+                <input class="input" id="r-last-repack" name="lastRepackDate" type="date" value="${esc(r.lastRepackDate || '')}" />
+              </div>
+              <div class="field">
+                <label class="label" for="r-mfg-date">Manufacture Date</label>
+                <input class="input" id="r-mfg-date" name="manufactureDate" type="date" value="${esc(r.manufactureDate || '')}" />
+              </div>
+              <div class="field is-full">
+                <label class="label" for="r-serial">Serial Number</label>
+                <input class="input" id="r-serial" name="serialNumber" placeholder="Optional" value="${esc(r.serialNumber || '')}" />
+              </div>
+              <div class="field is-full">
+                <label class="label" for="r-notes">Notes</label>
+                <textarea class="input" id="r-notes" name="notes" rows="2" placeholder="Bridle type, inner container, deployment check notes...">${esc(r.notes || '')}</textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            ${
+              isEdit
+                ? `<button type="button" class="btn btn-sm btn-danger" data-action="delete-reserve" data-reserve-id="${esc(r.id)}">Delete Reserve</button>`
+                : `<span class="hint">Alerts trigger at 80% of repack interval</span>`
+            }
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn" data-action="close-modal">Cancel</button>
+              <button type="submit" class="btn btn-primary">${isEdit ? 'Save Reserve' : 'Add Reserve'}</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderRepackModal(reserve) {
+  const today = new Date().toISOString().slice(0, 10);
+  return `
+    <div class="overlay" data-action="close-overlay">
+      <div class="modal" role="dialog" aria-modal="true" data-stop-propagation="true">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">Log Reserve Repack</h2>
+            <p class="modal-sub">${esc(reserve.manufacturer)} ${esc(reserve.model)}${reserve.harness ? ` · ${esc(reserve.harness)}` : ''}</p>
+          </div>
+          <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
+        </div>
+
+        <form id="repack-form" data-form="repack" data-reserve-id="${esc(reserve.id)}">
+          <div class="modal-body">
+            <div class="form-grid">
+              <div class="field">
+                <label class="label" for="rp-date">Repack Date *</label>
+                <input class="input" id="rp-date" name="date" type="date" required value="${today}" />
+              </div>
+              <div class="field">
+                <label class="label" for="rp-packer">Packer / Loft</label>
+                <input class="input" id="rp-packer" name="packer" placeholder="e.g. Self-repack, Local Loft" />
+              </div>
+              <div class="field is-full">
+                <label class="label" for="rp-notes">Notes</label>
+                <textarea class="input" id="rp-notes" name="notes" rows="2" placeholder="Aired 24h, fresh rubber bands, compatibility test passed..."></textarea>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <span class="hint">Resets the ${reserve.repackIntervalMonths || 12}-month timer from this date</span>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn" data-action="close-modal">Cancel</button>
+              <button type="submit" class="btn btn-primary">Save Repack</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderReserveHistoryModal(reserve, metrics) {
+  return `
+    <div class="overlay" data-action="close-overlay">
+      <div class="modal" role="dialog" aria-modal="true" data-stop-propagation="true">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">Repack History</h2>
+            <p class="modal-sub">${esc(reserve.manufacturer)} ${esc(reserve.model)}${reserve.harness ? ` · ${esc(reserve.harness)}` : ''}</p>
+          </div>
+          <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="timeline">
+            ${
+              metrics.history.length > 0
+                ? metrics.history
+                    .map(
+                      (entry, idx) => `
+                  <div class="event-row">
+                    <div class="event-top">
+                      <strong>Repack · ${esc(entry.date || '—')}</strong>
+                      <button type="button" class="btn btn-sm btn-ghost" data-action="delete-repack" data-reserve-id="${esc(reserve.id)}" data-repack-idx="${idx}" title="Delete">&times;</button>
+                    </div>
+                    ${entry.packer ? `<div style="font-size:12px;color:var(--ink-secondary);">Packer: <strong>${esc(entry.packer)}</strong></div>` : ''}
+                    ${entry.notes ? `<div class="hint">${esc(entry.notes)}</div>` : ''}
+                  </div>`
+                    )
+                    .join('')
+                : `<div class="empty" style="padding:20px;"><h3>No repacks logged yet</h3><p>Click Log Repack below to record your latest repack and start the countdown.</p></div>`
+            }
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <span class="hint">Next due: <strong style="color:var(--ink);">${esc(metrics.nextDueDate || '—')}</strong></span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" data-action="close-modal">Close</button>
+            <button type="button" class="btn btn-primary" data-action="open-repack" data-reserve-id="${esc(reserve.id)}">+ Log Repack</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderShareDossierModal(shareState) {
+  return `
+    <div class="overlay" data-action="close-overlay">
+      <div class="modal" role="dialog" aria-modal="true" data-stop-propagation="true">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">Shareable Resale Dossier Link</h2>
+            <p class="modal-sub">Read-only snapshot of hours, porosity, and maintenance history for classified ads.</p>
+          </div>
+          <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          ${
+            shareState.loading
+              ? `<div class="sync-status-msg is-info">Generating read-only dossier link...</div>`
+              : shareState.error
+              ? `<div class="sync-status-msg is-error">${esc(shareState.error)}</div>`
+              : `<div class="sync-status-msg is-ok">Read-only resale link created. Anyone with this link can view your wing's verified hours, porosity, and check log — no account or editing access is exposed.</div>
+                 <div class="field" style="margin-top:12px;">
+                   <label class="label" for="share-dossier-url">Public Read-Only URL</label>
+                   <div style="display:flex;gap:8px;">
+                     <input id="share-dossier-url" class="input mono" readonly value="${esc(shareState.url || '')}" />
+                     <button type="button" id="btn-copy-share-url" class="btn btn-primary" data-action="copy-share-url">Copy Link</button>
+                   </div>
+                 </div>
+                 <p class="hint" style="margin-top:8px;">Paste directly into ParaglidingForum, Telegram, or Reddit — includes OpenGraph preview text with total hours and porosity.</p>`
+          }
+        </div>
+
+        <div class="modal-footer">
+          <span class="hint">Snapshot is immutable once created</span>
+          <div style="display:flex;gap:8px;">
+            ${
+              shareState.url
+                ? `<a id="btn-open-share-url" class="btn" href="${esc(shareState.url)}" target="_blank" rel="noopener">Open Preview &nearr;</a>`
+                : ''
+            }
+            <button type="button" class="btn" data-action="close-modal">Done</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+

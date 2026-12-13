@@ -21,6 +21,7 @@ const LIMITS = {
   loginFailEmail: { max: 10, windowMs: 15 * 60 * 1000 }, // 10 failed logins / email / 15 min
   syncUser: { max: 60, windowMs: 10 * 60 * 1000 }, // 60 cloud writes / user / 10 min
   maxGliders: 200,
+  maxReserves: 100,
   maxFlights: 10000,
   maxMaintenanceEvents: 2000,
   maxOverrides: 2000,
@@ -82,7 +83,7 @@ export function jsonResponse(payload, status = 200, extraHeaders = {}, request =
   });
 }
 
-function bytesToBase64Url(bytes) {
+export function bytesToBase64Url(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -153,10 +154,11 @@ function emptyCloudState() {
   return {
     pilot: { username: '', displayName: '', country: '' },
     gliders: [],
+    reserves: [],
     maintenanceEvents: [],
     flights: [],
     flightOverrides: {},
-    tombstones: { gliders: {}, flights: {}, maintenanceEvents: {} },
+    tombstones: { gliders: {}, reserves: {}, flights: {}, maintenanceEvents: {} },
   };
 }
 
@@ -167,7 +169,7 @@ function flightFingerprint(f) {
 }
 
 /**
- * Deterministic multi-device merge for pilot fleet, flights, and maintenance logs.
+ * Deterministic multi-device merge for pilot fleet, reserves, flights, and maintenance logs.
  * Ensures flights recorded on Android XCTrack and edits made on desktop merge cleanly
  * without overwriting each other, while respecting explicit deletion tombstones.
  */
@@ -185,6 +187,7 @@ export function mergePilotStates(serverRaw, clientRaw) {
 
   const tombstones = {
     gliders: mergeTombstones(base.tombstones?.gliders, inc.tombstones?.gliders),
+    reserves: mergeTombstones(base.tombstones?.reserves, inc.tombstones?.reserves),
     flights: mergeTombstones(base.tombstones?.flights, inc.tombstones?.flights),
     maintenanceEvents: mergeTombstones(
       base.tombstones?.maintenanceEvents,
@@ -209,6 +212,25 @@ export function mergePilotStates(serverRaw, clientRaw) {
     const delTs = tombstones.gliders[id];
     if (delTs && String(delTs) >= String(g.updatedAt || '')) continue;
     gliders.push(g);
+  }
+
+  // Merge reserves by id (newest updatedAt wins unless tombstoned newer)
+  const reserveMap = new Map();
+  for (const r of base.reserves || []) {
+    if (r && r.id) reserveMap.set(r.id, { ...r });
+  }
+  for (const r of inc.reserves || []) {
+    if (!r || !r.id) continue;
+    const existing = reserveMap.get(r.id);
+    if (!existing || String(r.updatedAt || '') >= String(existing.updatedAt || '')) {
+      reserveMap.set(r.id, { ...existing, ...r });
+    }
+  }
+  const reserves = [];
+  for (const [id, r] of reserveMap.entries()) {
+    const delTs = tombstones.reserves[id];
+    if (delTs && String(delTs) >= String(r.updatedAt || '')) continue;
+    reserves.push(r);
   }
 
   // Merge maintenance events by id
@@ -305,6 +327,7 @@ export function mergePilotStates(serverRaw, clientRaw) {
     state: {
       pilot,
       gliders,
+      reserves,
       maintenanceEvents,
       flights,
       flightOverrides,
@@ -314,6 +337,7 @@ export function mergePilotStates(serverRaw, clientRaw) {
       addedFlights,
       totalFlights: flights.length,
       totalGliders: gliders.length,
+      totalReserves: reserves.length,
     },
   };
 }
@@ -334,14 +358,14 @@ async function readJsonBody(request) {
   }
 }
 
-async function getClientIpHash(request) {
+export async function getClientIpHash(request) {
   const cfIp = request.headers.get('CF-Connecting-IP');
   const xff = request.headers.get('X-Forwarded-For');
   const rawIp = (cfIp || (xff ? xff.split(',')[0] : '') || 'local').trim();
   return (await sha256Base64Url(`ip:${rawIp}`)).slice(0, 24);
 }
 
-async function checkRateLimit(db, key, max, windowMs, { increment = true } = {}) {
+export async function checkRateLimit(db, key, max, windowMs, { increment = true } = {}) {
   const now = Date.now();
   const row = await db
     .prepare('SELECT count, reset_at FROM rate_limits WHERE key = ?')
@@ -385,6 +409,11 @@ function validateStateLimits(state) {
   if (Array.isArray(state.gliders) && state.gliders.length > LIMITS.maxGliders) {
     throw Object.assign(new Error(`Wing limit exceeded (max ${LIMITS.maxGliders}).`), { status: 413 });
   }
+  if (Array.isArray(state.reserves) && state.reserves.length > LIMITS.maxReserves) {
+    throw Object.assign(new Error(`Reserve limit exceeded (max ${LIMITS.maxReserves}).`), {
+      status: 413,
+    });
+  }
   if (Array.isArray(state.flights) && state.flights.length > LIMITS.maxFlights) {
     throw Object.assign(new Error(`Flight limit exceeded (max ${LIMITS.maxFlights}).`), { status: 413 });
   }
@@ -408,6 +437,7 @@ function validateStateLimits(state) {
   }
   const tombCount =
     Object.keys(state.tombstones?.gliders || {}).length +
+    Object.keys(state.tombstones?.reserves || {}).length +
     Object.keys(state.tombstones?.flights || {}).length +
     Object.keys(state.tombstones?.maintenanceEvents || {}).length;
   if (tombCount > LIMITS.maxTombstones) {
@@ -481,7 +511,7 @@ async function authenticateRequest(request, db) {
 
 const initializedDbs = new WeakSet();
 
-async function ensureSchema(db) {
+export async function ensureSchema(db) {
   if (initializedDbs.has(db)) return;
   const statements = [
     `CREATE TABLE IF NOT EXISTS users (
@@ -507,6 +537,12 @@ async function ensureSchema(db) {
       key TEXT PRIMARY KEY,
       count INTEGER NOT NULL,
       reset_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS shared_dossiers (
+      token TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
     )`,
   ];
   for (const sql of statements) {

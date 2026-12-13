@@ -12,6 +12,7 @@ export function createLocalD1(persistPath = null) {
     sessions: {}, // token_hash -> { token_hash, user_id, device_label, created_at, expires_at }
     pilot_snapshots: {}, // user_id -> { user_id, state_json, revision, updated_at }
     rate_limits: {}, // key -> { key, count, reset_at }
+    shared_dossiers: {}, // token -> { token, title, payload_json, created_at }
   };
 
   if (persistPath && fs.existsSync(persistPath)) {
@@ -20,6 +21,7 @@ export function createLocalD1(persistPath = null) {
       if (parsed && parsed.users && parsed.sessions && parsed.pilot_snapshots) {
         data = {
           rate_limits: {},
+          shared_dossiers: {},
           ...parsed,
         };
       }
@@ -201,6 +203,22 @@ export function createLocalD1(persistPath = null) {
       }
       flush();
       return { first: null };
+    }
+
+    if (/^INSERT INTO shared_dossiers \(token, title, payload_json, created_at\) VALUES \(\?, \?, \?, \?\)$/i.test(norm)) {
+      const [token, title, payload_json, created_at] = params;
+      data.shared_dossiers[token] = { token, title, payload_json, created_at };
+      flush();
+      return { first: null };
+    }
+
+    if (/^SELECT title, payload_json, created_at FROM shared_dossiers WHERE token = \?$/i.test(norm)) {
+      const row = data.shared_dossiers[params[0]] || null;
+      return {
+        first: row
+          ? { title: row.title, payload_json: row.payload_json, created_at: row.created_at }
+          : null,
+      };
     }
 
     throw new Error(`LocalD1 unsupported SQL: ${norm}`);

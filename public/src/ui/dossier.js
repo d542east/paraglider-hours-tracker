@@ -112,3 +112,86 @@ export function buildPrintableDossierHtml(glider, metrics, pilot) {
 </body>
 </html>`;
 }
+
+function statusLabelForLevel(level) {
+  if (level === 'overdue') return 'Overdue';
+  if (level === 'due_soon') return 'Service Soon';
+  if (level === 'ok') return 'Current';
+  return 'Untracked';
+}
+
+function porosityRatingForSec(sec) {
+  if (!Number.isFinite(sec)) return '';
+  if (sec >= 300) return 'Like New';
+  if (sec >= 150) return 'Good';
+  if (sec >= 80) return 'Fair';
+  return 'Low';
+}
+
+export function buildShareableDossierSnapshot(glider, metrics, pilot) {
+  const longestDist = (metrics.flights || []).reduce(
+    (max, f) => Math.max(max, Number(f.distanceKm) || 0),
+    0
+  );
+  const latestPorosityEvent = (metrics.events || []).find((e) => Number.isFinite(e.porositySec));
+
+  return {
+    manufacturer: glider.manufacturer || '',
+    model: glider.model || '',
+    size: glider.size || '',
+    faiClass: glider.faiClass || '',
+    serialNumber: glider.serialNumber || '',
+    purchaseDate: glider.purchaseDate || '',
+    status: glider.status || 'active',
+    notes: glider.notes || '',
+    pilotLabel: pilot?.displayName || pilot?.username || '',
+    summary: {
+      totalHours: metrics.totalWearHours,
+      loggedHours: metrics.loggedHours,
+      baselineHours: metrics.priorHours,
+      groundHandlingHours: metrics.kitingHours,
+      flightCount: metrics.flightCount,
+      totalDistanceKm: Math.round(metrics.totalDistanceKm || 0),
+      longestFlightHours: Math.round((metrics.longestFlightHours || 0) * 10) / 10,
+      longestDistanceKm: Math.round(longestDist),
+      firstFlightDate: metrics.firstFlightDate ? String(metrics.firstFlightDate).slice(0, 10) : '',
+      lastFlightDate: metrics.lastFlightDate ? String(metrics.lastFlightDate).slice(0, 10) : '',
+      trimStatus: metrics.trimStatus?.level || 'none',
+      trimStatusLabel: statusLabelForLevel(metrics.trimStatus?.level),
+      hoursSinceTrim: metrics.trimStatus?.hoursSince || 0,
+      trimIntervalHours: metrics.trimStatus?.hourLimit || 0,
+      lastTrimDate: metrics.lastTrimEvent?.date || '',
+      fullCheckStatus: metrics.inspectionStatus?.level || 'none',
+      fullCheckStatusLabel: statusLabelForLevel(metrics.inspectionStatus?.level),
+      hoursSinceFullCheck: metrics.inspectionStatus?.hoursSince || 0,
+      fullCheckIntervalHours: metrics.inspectionStatus?.hourLimit || 0,
+      lastFullCheckDate: metrics.lastInspectionEvent?.date || '',
+      porositySec: metrics.latestPorositySec ?? null,
+      porosityDate: latestPorosityEvent?.date || '',
+      porosityRating: porosityRatingForSec(metrics.latestPorositySec),
+    },
+    events: (metrics.events || []).map((e) => ({
+      date: e.date || '',
+      typeLabel: MAINTENANCE_LABELS[e.type] || e.type || 'Maintenance',
+      provider: e.shop || '',
+      porositySec: Number.isFinite(e.porositySec) ? e.porositySec : null,
+      cost: e.cost || '',
+      notes: e.notes || '',
+    })),
+    bySeason: (metrics.bySeason || []).map((s) => ({
+      season: String(s.season),
+      flights: s.flights,
+      hours: Math.round(s.hours * 10) / 10,
+      distanceKm: Math.round(s.distanceKm || 0),
+    })),
+    sites: (metrics.sites || [])
+      .filter((s) => s.name && s.name !== 'Unknown Launch')
+      .slice(0, 12)
+      .map((s) => ({
+        name: s.country ? `${s.name} (${s.country})` : s.name,
+        flights: s.flights,
+        hours: Math.round(s.hours * 10) / 10,
+      })),
+  };
+}
+
