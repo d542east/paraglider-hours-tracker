@@ -177,3 +177,87 @@ test('generated bookmarklet parses a realistic XContest My Flights DOM and emits
   assert.equal(decoded.flights[0].takeoff, 'Tiger Mountain');
   assert.equal(decoded.flights[0].country, 'US');
 });
+
+test('generated bookmarklet parses XContest spaced-colon airtime ("0 : 49 h" -> 49 min, NOT 49 hours) and EN class letter', () => {
+  const target = 'https://wings.example.com/';
+  const src = buildBookmarkletSource(target);
+
+  const makeCell = ({ text = '', className = '', attrs = {}, children = [] }) => ({
+    textContent: text,
+    className,
+    getAttribute: (k) => attrs[k] ?? null,
+    querySelector: (sel) => {
+      if (sel === '[title]') return children.find((c) => c.attrs?.title) || null;
+      if (sel === '.cic') return children.find((c) => c.className?.includes('cic')) || null;
+      if (sel.includes('a.lau')) return children.find((c) => c.className?.includes('lau')) || null;
+      if (sel === '[title],[alt]') return children.find((c) => c.attrs?.title || c.attrs?.alt) || null;
+      return null;
+    },
+  });
+
+  const makeRow = (href, durText, gliderTitle, enLetter, launchFull) => {
+    const linkEl = { getAttribute: (k) => (k === 'href' ? href : null) };
+    const cells = [
+      makeCell({ text: '1', attrs: { title: 'FLID:4078292' } }),
+      makeCell({ text: '10.08.23 12:38=UTC+03:00' }),
+      makeCell({
+        text: `RO ${launchFull.slice(0, 6)}...`,
+        children: [
+          { className: 'cic flag_ro', textContent: 'RO', attrs: { title: 'Romania' }, getAttribute(k) { return this.attrs[k]; } },
+          { className: 'lau', textContent: `${launchFull.slice(0, 6)}...`, attrs: { title: launchFull }, getAttribute(k) { return this.attrs[k]; } },
+        ],
+      }),
+      makeCell({ text: 'FT' }),
+      makeCell({ text: '6.92 km', className: 'km' }),
+      makeCell({ text: '11.08 p.', className: 'pts' }),
+      makeCell({ text: durText, className: 'dur' }),
+      makeCell({
+        text: enLetter,
+        className: 'cat-B',
+        children: [{ className: 'sponsor advance', attrs: { title: gliderTitle }, getAttribute(k) { return this.attrs[k]; } }],
+      }),
+      makeCell({ text: 'detail' }),
+    ];
+    return {
+      innerHTML: '<div class="disc-ft" title="FAI triangle"></div>',
+      querySelector: (sel) => (sel.includes('flights/detail:') ? linkEl : null),
+      querySelectorAll: (sel) => (sel === 'td' ? cells : []),
+    };
+  };
+
+  const rows = [
+    makeRow('/2023/world/en/flights/detail:d542east/27.08.2023/18:10', ' 0 : 49 h', 'UP Dena', 'A', 'Tiger Mountain Launch'),
+    makeRow('/2024/world/en/flights/detail:d542east/13.09.2024/12:00', ' 6 : 42 h', 'ADVANCE Omega XAlps 3', 'D', 'Spinoasa mosor'),
+  ];
+  const thTexts = ['№', 'start time', 'launch', 'route', 'length', 'points', 'airtime', 'glider', 'info'];
+  const table = {
+    querySelector: (sel) => (sel === 'tbody tr' ? rows[0] : null),
+    querySelectorAll: (sel) => (sel === 'thead th' ? thTexts.map((t) => ({ textContent: t })) : rows),
+  };
+
+  let openedUrl = null;
+  const runner = new Function('document', 'location', 'window', 'alert', src);
+  runner(
+    {
+      querySelector: (sel) => (sel.includes('XClist') ? table : sel === '#login strong' ? { textContent: 'd542east' } : null),
+      querySelectorAll: () => [],
+      getElementById: () => null,
+    },
+    { hostname: 'www.xcontest.org', pathname: '/2024/world/en/my-flights/' },
+    { open: (url) => { openedUrl = url; return {}; } },
+    (msg) => { throw new Error(`Unexpected alert: ${msg}`); }
+  );
+
+  const decoded = decodeBookmarkletHash(openedUrl.slice(target.length));
+  assert.equal(decoded.flights.length, 2);
+  // 0 : 49 h MUST be 49 minutes (2940 sec), NOT 49 hours (176400 sec)
+  assert.equal(decoded.flights[0].durationSec, 49 * 60);
+  assert.equal(decoded.flights[0].gliderName, 'UP Dena');
+  assert.equal(decoded.flights[0].faiClass, 'EN-A');
+  assert.equal(decoded.flights[0].takeoff, 'Tiger Mountain Launch');
+  assert.equal(decoded.flights[0].country, 'RO');
+
+  // 6 : 42 h MUST be 6h 42m (24120 sec)
+  assert.equal(decoded.flights[1].durationSec, 6 * 3600 + 42 * 60);
+  assert.equal(decoded.flights[1].faiClass, 'EN-D');
+});

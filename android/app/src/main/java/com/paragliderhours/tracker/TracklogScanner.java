@@ -25,7 +25,7 @@ public final class TracklogScanner {
     public static final String KEY_TREE_LABEL = "xctrack_tree_label";
     public static final String KEY_LAST_SCAN_AT = "xctrack_last_scan_at";
     public static final String KEY_CACHED_COUNT = "xctrack_cached_count";
-    public static final String KEY_FLIGHT_CACHE = "xctrack_igc_cache_v1";
+    public static final String KEY_FLIGHT_CACHE = "xctrack_igc_cache_v2";
     public static final String KEY_CLOUD_URL = "cloud_server_url";
     public static final String KEY_CLOUD_TOKEN = "cloud_auth_token";
     public static final String KEY_BG_SYNC_ENABLED = "cloud_bg_sync_enabled";

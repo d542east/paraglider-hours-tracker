@@ -192,13 +192,26 @@ export function mergePilotStates(serverRaw, clientRaw) {
     if (delTs && String(delTs) >= String(fl.updatedAt || '')) return;
 
     const fp = flightFingerprint(fl);
-    const existing = flightById.get(fl.id) || flightByFp.get(fp);
+    const byExactId = flightById.get(fl.id);
+    const existing = byExactId || flightByFp.get(fp);
     if (existing) {
-      if ((existing.durationSec || 0) === 0 && (fl.durationSec || 0) > 0) {
-        existing.durationSec = fl.durationSec;
+      const incDur = Number(fl.durationSec) || 0;
+      const curDur = Number(existing.durationSec) || 0;
+      if ((curDur === 0 && incDur > 0) || (byExactId && incDur > 0 && incDur !== curDur)) {
+        existing.durationSec = incDur;
         existing.durationMissing = false;
       }
-      if (!existing.takeoff || existing.takeoff === 'Unknown Launch') {
+      if (
+        (!existing.gliderName || existing.gliderName === 'Unknown Glider') &&
+        fl.gliderName &&
+        fl.gliderName !== 'Unknown Glider'
+      ) {
+        existing.gliderName = fl.gliderName;
+      }
+      if (!existing.faiClass && fl.faiClass) {
+        existing.faiClass = fl.faiClass;
+      }
+      if (!existing.takeoff || existing.takeoff === 'Unknown Launch' || existing.takeoff.endsWith('...')) {
         if (fl.takeoff && fl.takeoff !== 'Unknown Launch') existing.takeoff = fl.takeoff;
       }
       if ((existing.distanceKm || 0) === 0 && (fl.distanceKm || 0) > 0) {

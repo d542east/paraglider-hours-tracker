@@ -35,32 +35,35 @@ public final class IgcParser {
             String line = rawLine.trim();
             if (line.isEmpty()) continue;
 
-            if (line.startsWith("HFDTE")) {
-                Matcher m = DATE_PATTERN.matcher(line.substring(5));
-                if (m.find()) {
-                    int dd = Integer.parseInt(m.group(1));
-                    int mm = Integer.parseInt(m.group(2));
-                    int yy = Integer.parseInt(m.group(3));
-                    int yyyy = yy >= 70 ? 1900 + yy : 2000 + yy;
-                    dateStr = String.format(Locale.US, "%04d-%02d-%02d", yyyy, mm, dd);
+            if (line.length() >= 5 && line.charAt(0) == 'H') {
+                String code = line.substring(2, 5).toUpperCase(Locale.US);
+                if ("DTE".equals(code)) {
+                    Matcher m = DATE_PATTERN.matcher(line.substring(5));
+                    if (m.find()) {
+                        int dd = Integer.parseInt(m.group(1));
+                        int mm = Integer.parseInt(m.group(2));
+                        int yy = Integer.parseInt(m.group(3));
+                        int yyyy = yy >= 70 ? 1900 + yy : 2000 + yy;
+                        dateStr = String.format(Locale.US, "%04d-%02d-%02d", yyyy, mm, dd);
+                    }
+                    continue;
                 }
-                continue;
-            }
-
-            if (line.startsWith("HFGTY") || line.startsWith("HOGTY")) {
-                int idx = line.indexOf(':');
-                if (idx != -1) {
-                    gliderName = line.substring(idx + 1).trim();
+                if ("GTY".equals(code)) {
+                    int idx = line.indexOf(':');
+                    if (idx != -1) {
+                        String val = line.substring(idx + 1).trim();
+                        if (!val.isEmpty() && !"?".equals(val)) gliderName = val;
+                    }
+                    continue;
                 }
-                continue;
-            }
-
-            if (line.startsWith("HFSIT") || line.startsWith("HOSIT")) {
-                int idx = line.indexOf(':');
-                if (idx != -1) {
-                    takeoff = line.substring(idx + 1).trim();
+                if ("SIT".equals(code)) {
+                    int idx = line.indexOf(':');
+                    if (idx != -1) {
+                        String val = line.substring(idx + 1).trim();
+                        if (!val.isEmpty() && !"?".equals(val)) takeoff = val;
+                    }
+                    continue;
                 }
-                continue;
             }
 
             if (line.charAt(0) == 'B' && line.length() >= 7) {
@@ -84,7 +87,13 @@ public final class IgcParser {
         String startIso = baseDate + "T12:00:00.000Z";
 
         if (firstB != -1 && lastB != -1) {
-            durationSec = lastB >= firstB ? (lastB - firstB) : (lastB + 86400 - firstB);
+            if (lastB >= firstB) {
+                durationSec = lastB - firstB;
+            } else {
+                int wrapped = lastB + 86400 - firstB;
+                // Only treat as genuine UTC midnight crossing if total duration <= 16 hours
+                durationSec = wrapped <= 57600 ? wrapped : 0;
+            }
             int h = (firstB / 3600) % 24;
             int m = (firstB % 3600) / 60;
             int s = firstB % 60;

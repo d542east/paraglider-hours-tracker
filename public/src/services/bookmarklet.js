@@ -143,11 +143,11 @@ export function buildBookmarkletSource(dashboardUrl) {
   function parseDur(txt){
     var s=clean(txt);
     if(!s)return 0;
-    var hms=/\\b(\\d{1,2}):(\\d{2}):(\\d{2})\\b/.exec(s);
+    var hms=/\\b(\\d{1,2})\\s*:\\s*(\\d{2})\\s*:\\s*(\\d{2})\\b/.exec(s);
     if(hms)return (+hms[1])*3600+(+hms[2])*60+(+hms[3]);
-    var hm=/\\b(\\d{1,2}):(\\d{2})\\b/.exec(s);
+    var hm=/\\b(\\d{1,2})\\s*:\\s*(\\d{2})\\b/.exec(s);
     if(hm)return (+hm[1])*3600+(+hm[2])*60;
-    var v=/(\\d+)\\s*h(?:ours?)?\\s*(?:(\\d+)\\s*m(?:in)?)?/i.exec(s);
+    var v=/(?:^|[^:\\d])(\\d{1,2})\\s*h(?:ours?)?\\s*(?:(\\d{1,2})\\s*m(?:in)?)?/i.exec(s);
     if(v)return (+v[1])*3600+(+(v[2]||0))*60;
     return 0;
   }
@@ -163,7 +163,14 @@ export function buildBookmarkletSource(dashboardUrl) {
     return isNaN(d.getTime())?null:d.toISOString();
   }
 
-  function mapCat(cls){
+  function mapCat(cls,innerTxt){
+    var t=clean(innerTxt).toUpperCase();
+    if(t==='CCC')return 'CCC';
+    if(t==='A')return 'EN-A';
+    if(t==='B')return 'EN-B';
+    if(t==='C')return 'EN-C';
+    if(t==='D')return 'EN-D';
+    if(t==='T'||t==='BI')return 'Tandem';
     var c=String(cls||'');
     if(/\\bcat-T\\b/i.test(c))return 'Tandem';
     if(/\\bcat-C\\b/i.test(c))return 'EN-D';
@@ -174,7 +181,7 @@ export function buildBookmarkletSource(dashboardUrl) {
 
   function routeType(html){
     if(/closed\\s+fai|fai-closed|fl-c-fai/i.test(html))return 'Closed FAI triangle';
-    if(/fai\\s+triangle|fl-fai/i.test(html))return 'FAI triangle';
+    if(/fai\\s+triangle|fl-fai|disc-ft/i.test(html))return 'FAI triangle';
     if(/flat\\s+triangle|free\\s+triangle|fl-tri/i.test(html))return 'Free triangle';
     return 'Free flight';
   }
@@ -208,7 +215,7 @@ export function buildBookmarkletSource(dashboardUrl) {
   }
   var durCol=colIdx(['duration','airtime','doba']);
   var gliderCol=colIdx(['glider','wing','padak','padák']);
-  var launchCol=colIdx(['launch','takeoff','start','site']);
+  var launchCol=colIdx(['launch','takeoff','site']);
   var distCol=colIdx(['length','dist','km']);
   var ptsCol=colIdx(['points','pts','score']);
 
@@ -253,22 +260,27 @@ export function buildBookmarkletSource(dashboardUrl) {
     }
     if(!dateIso)return;
 
-    var gTd=tds.find(function(c){return /\\bcat-[ABCT]\\b/i.test(c.className||'');})
-      ||tds.find(function(c){return c.querySelector('.single,.tandem,.sponsor,[title]')&&!/launch|route|km|p\\./i.test(c.className||'');})
-      ||(gliderCol!==-1?tds[gliderCol]:null);
-    var faiClass=gTd?mapCat(gTd.className):'';
+    var gTd=(gliderCol!==-1&&tds[gliderCol]?tds[gliderCol]:null)
+      ||tds.find(function(c){return /\\bcat-[A-Z0-9]+\\b/i.test(c.className||'');})
+      ||tds.find(function(c){return c.querySelector('.single,.tandem,.sponsor');});
+    var faiClass=gTd?mapCat(gTd.className,gTd.textContent):'';
     var gEl=gTd?gTd.querySelector('[title]'):null;
     var gliderName=clean((gEl&&gEl.getAttribute('title'))||(gTd&&gTd.getAttribute('title'))||(gTd&&gTd.textContent))||'Unknown Glider';
 
-    var lTd=tds.find(function(c){return /\\blaunch\\b/i.test(c.className||'')||c.querySelector('a[href*="flights-search"]');})
-      ||(launchCol!==-1?tds[launchCol]:null);
+    var lTd=(launchCol!==-1&&tds[launchCol]?tds[launchCol]:null)
+      ||tds.find(function(c){return /\\blaunch\\b/i.test(c.className||'')||c.querySelector('a.lau, a[href*="flights-search"]');});
     var country='';
     var takeoff='Unknown Launch';
     if(lTd){
-      var flag=lTd.querySelector('[title],[alt]');
+      var cic=lTd.querySelector('.cic');
+      if(cic&&/^[A-Z]{2}$/i.test(clean(cic.textContent)))country=clean(cic.textContent).toUpperCase();
+      var flag=!country?lTd.querySelector('[title],[alt]'):null;
       var fa=flag?(flag.getAttribute('title')||flag.getAttribute('alt')||''):'';
-      if(/^[A-Z]{2}$/i.test(fa))country=fa.toUpperCase();
-      var lt=clean(lTd.textContent);
+      if(!country&&/^[A-Z]{2}$/i.test(fa))country=fa.toUpperCase();
+      var lauA=lTd.querySelector('a.lau, a[href*="flights-search"]');
+      var lauTitle=lauA?clean(lauA.getAttribute('title')):'';
+      var fullLau=(lauTitle&&!/^[A-Z]{2}$/i.test(lauTitle))?lauTitle:(lauA?clean(lauA.textContent):'');
+      var lt=fullLau||clean(lTd.textContent).replace(/^[A-Z]{2}\\s+/,'');
       var bm=/\\[([A-Z]{2})\\]/.exec(lt);
       if(!country&&bm)country=bm[1];
       takeoff=lt.replace(/\\[[A-Z]{2}\\]/g,'').trim()||'Unknown Launch';
@@ -298,7 +310,7 @@ export function buildBookmarkletSource(dashboardUrl) {
     if(!dur){
       for(var j=0;j<tds.length;j++){
         var tx2=clean(tds[j].textContent);
-        if(/\\b\\d{1,2}:\\d{2}:\\d{2}\\b/.test(tx2)||/\\b\\d{1,2}:\\d{2}\\s*h\\b/i.test(tx2)){
+        if(/\\b\\d{1,2}\\s*:\\s*\\d{2}\\s*:\\s*\\d{2}\\b/.test(tx2)||/\\b\\d{1,2}\\s*:\\s*\\d{2}\\s*h\\b/i.test(tx2)){
           dur=parseDur(tx2);
           if(dur)break;
         }
@@ -322,9 +334,9 @@ export function buildBookmarkletSource(dashboardUrl) {
   }
 
   function extractDetailDur(html){
-    var m=/(?:airtime|duration|flight\\s*time|doba\\s*letu)[^<\\d]{0,40}(?:<[^>]+>\\s*)*(\\d{1,2}:\\d{2}(?::\\d{2})?)/i.exec(html);
+    var m=/(?:airtime|duration|flight\\s*time|doba\\s*letu)[^<\\d]{0,40}(?:<[^>]+>\\s*)*(\\d{1,2}\\s*:\\s*\\d{2}(?:\\s*:\\s*\\d{2})?)/i.exec(html);
     if(m)return parseDur(m[1]);
-    var h=/(?:\\u231B|&#8987;)\\s*(\\d{1,2}:\\d{2}(?::\\d{2})?)/i.exec(html);
+    var h=/(?:\\u231B|&#8987;)\\s*(\\d{1,2}\\s*:\\s*\\d{2}(?:\\s*:\\s*\\d{2})?)/i.exec(html);
     if(h)return parseDur(h[1]);
     return 0;
   }

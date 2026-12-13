@@ -103,4 +103,29 @@ test('mergeFlightsDeduplicated skips duplicates and upgrades missing duration in
   const upgraded = merged.find((f) => f.id.includes('18.11.2026'));
   assert.equal(upgraded.durationSec, 7200);
   assert.equal(upgraded.durationMissing, false);
+
+  // Re-syncing the same flight ID with a corrected duration overwrites inflated value
+  const healed = mergeFlightsDeduplicated(
+    [{ id: 'xc:/2023/f1', date: '2023-08-27T18:10:00.000Z', gliderName: 'UP Dena', durationSec: 49 * 3600 }],
+    [{ id: 'xc:/2023/f1', date: '2023-08-27T18:10:00.000Z', gliderName: 'UP Dena', durationSec: 49 * 60 }]
+  );
+  assert.equal(healed.updatedCount, 1);
+  assert.equal(healed.merged[0].durationSec, 49 * 60);
+});
+
+test('parseIgcFile reads HPGTYGLIDERTYPE (XCTrack) and ignores tiny backwards GPS clock glitches', () => {
+  const igc = [
+    'AXCT XCTrack 0.6.0',
+    'HFDTE060817',
+    'HPGTYGLIDERTYPE:NOVA Prion 3',
+    'HOSITSite:Monte Baldo',
+    'B1200054749123N12000123WA0050000510',
+    'B1200024749123N12000123WA0050000510',
+  ].join('\n');
+
+  const flight = parseIgcFile(igc, 'glitch.igc');
+  assert.equal(flight.gliderName, 'NOVA Prion 3');
+  assert.equal(flight.takeoff, 'Monte Baldo');
+  // A 3-second backwards timestamp glitch must NOT become 23h 59m 57s
+  assert.equal(flight.durationSec, 0);
 });

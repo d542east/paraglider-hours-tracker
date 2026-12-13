@@ -159,23 +159,32 @@ export function parseIgcFile(igcText, fileName = 'flight.igc') {
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) continue;
-    if (line.startsWith('HFDTE')) {
-      const m = /(\d{2})(\d{2})(\d{2})/.exec(line.slice(5));
-      if (m) {
-        const yy = Number(m[3]);
-        dateStr = `${yy >= 70 ? 1900 + yy : 2000 + yy}-${m[2]}-${m[1]}`;
+    if (line.length >= 5 && line[0] === 'H') {
+      const code = line.slice(2, 5).toUpperCase();
+      if (code === 'DTE') {
+        const m = /(\d{2})(\d{2})(\d{2})/.exec(line.slice(5));
+        if (m) {
+          const yy = Number(m[3]);
+          dateStr = `${yy >= 70 ? 1900 + yy : 2000 + yy}-${m[2]}-${m[1]}`;
+        }
+        continue;
       }
-      continue;
-    }
-    if (line.startsWith('HFGTY') || line.startsWith('HOGTY')) {
-      const idx = line.indexOf(':');
-      if (idx !== -1) gliderName = line.slice(idx + 1).trim();
-      continue;
-    }
-    if (line.startsWith('HFSIT') || line.startsWith('HOSIT')) {
-      const idx = line.indexOf(':');
-      if (idx !== -1) takeoff = line.slice(idx + 1).trim();
-      continue;
+      if (code === 'GTY') {
+        const idx = line.indexOf(':');
+        if (idx !== -1) {
+          const val = line.slice(idx + 1).trim();
+          if (val && val !== '?') gliderName = val;
+        }
+        continue;
+      }
+      if (code === 'SIT') {
+        const idx = line.indexOf(':');
+        if (idx !== -1) {
+          const val = line.slice(idx + 1).trim();
+          if (val && val !== '?') takeoff = val;
+        }
+        continue;
+      }
     }
     if (line[0] === 'B' && line.length >= 7) {
       const hh = Number(line.slice(1, 3));
@@ -198,7 +207,12 @@ export function parseIgcFile(igcText, fileName = 'flight.igc') {
   let startIso = `${baseDate}T12:00:00.000Z`;
 
   if (firstB !== null && lastB !== null) {
-    durationSec = lastB >= firstB ? lastB - firstB : lastB + 86400 - firstB;
+    if (lastB >= firstB) {
+      durationSec = lastB - firstB;
+    } else {
+      const wrapped = lastB + 86400 - firstB;
+      durationSec = wrapped <= 57600 ? wrapped : 0;
+    }
     const h = String(Math.floor(firstB / 3600) % 24).padStart(2, '0');
     const m = String(Math.floor((firstB % 3600) / 60)).padStart(2, '0');
     const s = String(firstB % 60).padStart(2, '0');
@@ -291,8 +305,7 @@ export function parseCsvFlights(csvText) {
 
 /**
  * Deduplicate incoming flights against existing flights.
- * If an incoming flight matches an existing one that had missing duration (0),
- * upgrade the existing record's duration in place.
+ * Upgrades missing or corrected durations and metadata in place when re-synced.
  */
 export function mergeFlightsDeduplicated(existingFlights, incomingFlights) {
   const byId = new Map();
@@ -315,15 +328,44 @@ export function mergeFlightsDeduplicated(existingFlights, incomingFlights) {
   let skippedCount = 0;
 
   for (const inc of incomingFlights) {
-    const existing = byId.get(inc.id) || byFingerprint.get(fpOf(inc));
+    const byExactId = byId.get(inc.id);
+    const existing = byExactId || byFingerprint.get(fpOf(inc));
     if (existing) {
-      if ((existing.durationSec || 0) === 0 && (inc.durationSec || 0) > 0) {
-        existing.durationSec = inc.durationSec;
+      let changed = false;
+      const incomingDur = Number(inc.durationSec) || 0;
+      const existingDur = Number(existing.durationSec) || 0;
+
+      if (
+        (existingDur === 0 && incomingDur > 0) ||
+        (byExactId && incomingDur > 0 && incomingDur !== existingDur)
+      ) {
+        existing.durationSec = incomingDur;
         existing.durationMissing = false;
-        updatedCount += 1;
-      } else {
-        skippedCount += 1;
+        changed = true;
       }
+      if (
+        (!existing.gliderName || existing.gliderName === 'Unknown Glider') &&
+        inc.gliderName &&
+        inc.gliderName !== 'Unknown Glider'
+      ) {
+        existing.gliderName = inc.gliderName;
+        changed = true;
+      }
+      if (!existing.faiClass && inc.faiClass) {
+        existing.faiClass = inc.faiClass;
+        changed = true;
+      }
+      if (
+        (!existing.takeoff || existing.takeoff === 'Unknown Launch' || existing.takeoff.endsWith('...')) &&
+        inc.takeoff &&
+        inc.takeoff !== 'Unknown Launch'
+      ) {
+        existing.takeoff = inc.takeoff;
+        changed = true;
+      }
+
+      if (changed) updatedCount += 1;
+      else skippedCount += 1;
       continue;
     }
     const copy = { ...inc };
