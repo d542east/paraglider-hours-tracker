@@ -19,17 +19,8 @@ import {
 import { TrackerStorage } from './services/storage.js';
 import { buildBookmarkletHref, decodeBookmarkletHash } from './services/bookmarklet.js';
 import { CloudSyncClient } from './services/cloudClient.js';
-import {
-  disconnectXCTrackFolder,
-  getAndroidFolderStatus,
-  isAndroidApp,
-  pickXCTrackFolder,
-  scanXCTrackNow,
-  syncAndroidBackgroundConfig,
-} from './services/androidBridge.js';
 import { buildPrintableDossierHtml } from './ui/dossier.js';
 import {
-  renderAndroidXCTrackPanel,
   renderBookmarkletPanel,
   renderCloudAccountModal,
   renderDetailDrawer,
@@ -48,13 +39,11 @@ import {
 const storage = new TrackerStorage();
 const cloud = new CloudSyncClient();
 const rootEl = document.getElementById('app');
-const runningOnAndroid = isAndroidApp();
 const dashboardBaseUrl = `${window.location.origin}${window.location.pathname}`;
 const bookmarkletHref = buildBookmarkletHref(dashboardBaseUrl);
 
 let state = storage.load();
 let cloudSession = cloud.loadSession();
-let androidStatus = runningOnAndroid ? getAndroidFolderStatus() : null;
 
 const ui = {
   filter: 'active',
@@ -83,15 +72,6 @@ function showToast(msg) {
     ui.toast = null;
     render();
   }, 3600);
-}
-
-function pushAndroidBgSettings() {
-  if (!runningOnAndroid) return;
-  syncAndroidBackgroundConfig({
-    serverUrl: cloudSession.serverUrl,
-    token: cloudSession.token,
-    enabled: Boolean(cloudSession.token && androidStatus?.connected),
-  });
 }
 
 function autoRegisterDiscoveredWingsIfEmpty(sourceNote = 'Auto-created from imported flights.') {
@@ -149,8 +129,6 @@ async function runCloudSync({ silent = false, replace = false } = {}) {
       storage.save(state);
     }
 
-    pushAndroidBgSettings();
-
     if (!silent) {
       ui.cloud.feedback = {
         error: false,
@@ -161,7 +139,6 @@ async function runCloudSync({ silent = false, replace = false } = {}) {
   } catch (err) {
     if (err.status === 401) {
       cloudSession = cloud.clearAuth(cloudSession);
-      pushAndroidBgSettings();
     }
     if (!silent) {
       ui.cloud.feedback = { error: true, message: err.message };
@@ -260,11 +237,7 @@ function render() {
     fleetHtml = `
       <div class="empty">
         <h3>No wings in this view</h3>
-        <p>${
-          runningOnAndroid
-            ? 'Connect your XCTrack Tracklogs folder above, sign in to Cloud Sync, or add a wing manually.'
-            : 'Use the XContest bookmarklet above, import XContest JSON / CSV / .igc files, sign in to Cloud Sync, or add a wing manually.'
-        }</p>
+        <p>Use the XContest bookmarklet above, import XContest JSON / CSV / .igc files, sign in to Cloud Sync, or add a wing manually.</p>
         <div style="display:flex;gap:8px;margin-top:6px;">
           <button type="button" class="btn btn-primary" data-action="open-add-glider">+ Add Wing</button>
           <button type="button" class="btn" data-action="open-import">Import IGC / JSON</button>
@@ -296,13 +269,11 @@ function render() {
     } else if (m.type === 'import') {
       modalHtml = renderImportBackupModal(ui.importFeedback);
     } else if (m.type === 'cloud') {
-      modalHtml = renderCloudAccountModal(cloudSession, ui.cloud, runningOnAndroid);
+      modalHtml = renderCloudAccountModal(cloudSession, ui.cloud);
     }
   }
 
-  const syncPanelHtml = runningOnAndroid
-    ? renderAndroidXCTrackPanel(androidStatus, cloudSession, state, ui)
-    : renderBookmarkletPanel(state, ui, bookmarkletHref);
+  const syncPanelHtml = renderBookmarkletPanel(state, ui, bookmarkletHref);
 
   rootEl.innerHTML = `
     ${renderTopbar(cloudSession, ui.cloud)}
@@ -382,52 +353,6 @@ function processBookmarkletHash() {
   return true;
 }
 
-// Native Android callback invoked by MainActivity after scanning XCTrack/Tracklogs
-window.__onAndroidTracklogsSynced = (rawPayload) => {
-  try {
-    const payload = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
-    if (runningOnAndroid) {
-      androidStatus = getAndroidFolderStatus();
-    }
-    if (payload?.error) {
-      ui.syncStatus = { kind: 'error', message: payload.error };
-      render();
-      return;
-    }
-
-    const incoming = Array.isArray(payload?.flights) ? payload.flights : [];
-    if (incoming.length > 0) {
-      const merged = storage.mergeSyncedFlights(state, incoming, { clearSampleIfDemo: true });
-      state = merged.state;
-      state.syncConfig = {
-        ...state.syncConfig,
-        lastSyncedAt: new Date().toISOString(),
-        lastSyncSource: 'android_xctrack',
-      };
-      autoRegisterDiscoveredWingsIfEmpty('Auto-created from XCTrack Tracklogs.');
-      storage.save(state);
-      pushAndroidBgSettings();
-      scheduleCloudSync();
-
-      ui.syncStatus = {
-        kind: 'ok',
-        message: `XCTrack scan complete: ${merged.addedCount} new flights added, ${merged.skippedCount} already synced (${payload.scannedFiles || incoming.length} .igc files checked).`,
-      };
-      showToast(`Imported ${merged.addedCount} new XCTrack flights.`);
-    } else {
-      ui.syncStatus = {
-        kind: 'info',
-        message: `XCTrack folder checked (${payload?.scannedFiles || 0} .igc files) — all flights are up to date.`,
-      };
-      pushAndroidBgSettings();
-      render();
-    }
-  } catch (err) {
-    ui.syncStatus = { kind: 'error', message: `XCTrack scan error: ${err.message}` };
-    render();
-  }
-};
-
 // Event delegation
 rootEl.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
@@ -469,7 +394,6 @@ rootEl.addEventListener('click', (e) => {
   if (action === 'cloud-logout') {
     cloud.logout(cloudSession).then((next) => {
       cloudSession = next;
-      pushAndroidBgSettings();
       ui.cloud.feedback = null;
       showToast('Signed out of Cloud Sync.');
     });
@@ -491,7 +415,6 @@ rootEl.addEventListener('click', (e) => {
       .deleteAccount(cloudSession)
       .then((next) => {
         cloudSession = next;
-        pushAndroidBgSettings();
         ui.cloud.syncing = false;
         ui.cloud.feedback = null;
         ui.modal = null;
@@ -502,29 +425,6 @@ rootEl.addEventListener('click', (e) => {
         ui.cloud.feedback = { error: true, message: err.message };
         render();
       });
-    return;
-  }
-
-  if (action === 'android-pick-folder') {
-    ui.syncStatus = { kind: 'info', message: 'Opening Android folder picker — choose XCTrack -> Tracklogs.' };
-    render();
-    pickXCTrackFolder();
-    return;
-  }
-
-  if (action === 'android-scan') {
-    ui.syncStatus = { kind: 'info', message: 'Scanning XCTrack Tracklogs folder for .igc files...' };
-    render();
-    scanXCTrackNow();
-    return;
-  }
-
-  if (action === 'android-disconnect') {
-    disconnectXCTrackFolder();
-    androidStatus = getAndroidFolderStatus();
-    pushAndroidBgSettings();
-    ui.syncStatus = { kind: 'info', message: 'Disconnected XCTrack Tracklogs folder.' };
-    render();
     return;
   }
 
@@ -789,7 +689,7 @@ rootEl.addEventListener('submit', async (e) => {
     const email = String(fd.get('email') || '').trim();
     const password = String(fd.get('password') || '');
     const website = String(fd.get('website') || '');
-    const deviceLabel = runningOnAndroid ? 'Android XCTrack App' : 'Web Browser';
+    const deviceLabel = 'Web Browser';
 
     ui.cloud.syncing = true;
     ui.cloud.feedback = null;
@@ -1002,7 +902,7 @@ async function handleFiles(files) {
   render();
 }
 
-// Startup: handle bookmarklet hash, render, pull cloud sync if signed in, and trigger Android scan if connected
+// Startup: handle bookmarklet hash, render, and pull cloud sync if signed in
 processBookmarkletHash();
 render();
 
@@ -1014,7 +914,4 @@ window.addEventListener('hashchange', () => {
 
 if (cloudSession?.token) {
   runCloudSync({ silent: true });
-}
-if (runningOnAndroid && androidStatus?.connected) {
-  scanXCTrackNow();
 }
