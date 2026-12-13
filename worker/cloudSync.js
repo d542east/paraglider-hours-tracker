@@ -268,6 +268,14 @@ export function mergePilotStates(serverRaw, clientRaw) {
       if ((existing.distanceKm || 0) === 0 && (fl.distanceKm || 0) > 0) {
         existing.distanceKm = fl.distanceKm;
       }
+      if (
+        (existing.lat == null || existing.lon == null) &&
+        Number.isFinite(Number(fl.lat)) &&
+        Number.isFinite(Number(fl.lon))
+      ) {
+        existing.lat = Number(fl.lat);
+        existing.lon = Number(fl.lon);
+      }
       return;
     }
 

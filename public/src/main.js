@@ -1,5 +1,5 @@
 /**
- * Main controller for Paraglider Hours Tracker (Web Dashboard + Android Companion App).
+ * Main controller for Paraglider Hours Tracker web dashboard.
  */
 
 import {
@@ -7,9 +7,10 @@ import {
   GLIDER_STATUS,
   computeFleetSummary,
   computeGliderMetrics,
-  getDefaultIntervals,
   getXContestSeason,
+  shiftAirtimeAnchor,
 } from './core/metrics.js';
+import { lookupManufacturerSpec } from './core/manufacturerCatalog.js';
 import { matchFlightsToGliders } from './core/matcher.js';
 import {
   parseCsvFlights,
@@ -20,6 +21,7 @@ import { TrackerStorage } from './services/storage.js';
 import { buildBookmarkletHref, decodeBookmarkletHash } from './services/bookmarklet.js';
 import { CloudSyncClient } from './services/cloudClient.js';
 import { buildPrintableDossierHtml } from './ui/dossier.js';
+import { mountSiteMap } from './ui/siteMap.js';
 import {
   renderBookmarkletPanel,
   renderCloudAccountModal,
@@ -51,6 +53,12 @@ const ui = {
   viewMode: 'cards',
   modal: null,
   detailTab: 'overview',
+  detailChart: {
+    granularity: 'month',
+    anchorIso: null,
+  },
+  selectedSiteKey: null,
+  syncGuideExpanded: null,
   syncStatus: null,
   importFeedback: null,
   toast: null,
@@ -63,6 +71,7 @@ const ui = {
 
 let toastTimer = null;
 let cloudSyncTimer = null;
+let activeSiteMap = null;
 
 function showToast(msg) {
   ui.toast = msg;
@@ -81,11 +90,13 @@ function autoRegisterDiscoveredWingsIfEmpty(sourceNote = 'Auto-created from impo
   for (const m of unassignedModels) {
     if (!m.modelName || m.modelName === 'Unknown Glider') continue;
     const parts = m.modelName.split(/\s+/);
-    const defaults = getDefaultIntervals(m.faiClass);
+    const mfr = parts[0] || m.modelName;
+    const model = parts.slice(1).join(' ') || m.modelName;
+    const spec = lookupManufacturerSpec(mfr, model, m.faiClass);
     state.gliders.push({
       id: `glider-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      manufacturer: parts[0] || m.modelName,
-      model: parts.slice(1).join(' ') || m.modelName,
+      manufacturer: mfr,
+      model,
       xcontestModelName: m.modelName,
       nickname: '',
       size: '',
@@ -97,10 +108,10 @@ function autoRegisterDiscoveredWingsIfEmpty(sourceNote = 'Auto-created from impo
       initialHours: 0,
       kitingHours: 0,
       kitingWearWeight: 1.0,
-      trimIntervalHours: defaults.trimHours,
-      trimIntervalMonths: defaults.trimMonths,
-      inspectionIntervalHours: defaults.checkHours,
-      inspectionIntervalMonths: defaults.checkMonths,
+      trimIntervalHours: spec.trimHours,
+      trimIntervalMonths: spec.trimMonths,
+      inspectionIntervalHours: spec.checkHours,
+      inspectionIntervalMonths: spec.checkMonths,
       notes: sourceNote,
       updatedAt: nowIso,
     });
@@ -189,9 +200,12 @@ function filterAndSort(metricsByGliderId) {
     metrics: metricsByGliderId.get(glider.id),
   }));
 
+  const isInactive = (st) => st === GLIDER_STATUS.RETIRED || st === GLIDER_STATUS.SOLD;
+
   const counts = {
     all: items.length,
-    active: items.filter((i) => i.glider.status !== GLIDER_STATUS.RETIRED).length,
+    active: items.filter((i) => !isInactive(i.glider.status)).length,
+    sold: items.filter((i) => i.glider.status === GLIDER_STATUS.SOLD).length,
     retired: items.filter((i) => i.glider.status === GLIDER_STATUS.RETIRED).length,
     attention: items.filter(
       (i) => i.metrics.overallAlert === ALERT_LEVEL.OVERDUE || i.metrics.overallAlert === ALERT_LEVEL.DUE_SOON
@@ -199,7 +213,8 @@ function filterAndSort(metricsByGliderId) {
   };
 
   const filtered = items.filter(({ glider, metrics }) => {
-    if (ui.filter === 'active') return glider.status !== GLIDER_STATUS.RETIRED;
+    if (ui.filter === 'active') return !isInactive(glider.status);
+    if (ui.filter === 'sold') return glider.status === GLIDER_STATUS.SOLD;
     if (ui.filter === 'retired') return glider.status === GLIDER_STATUS.RETIRED;
     if (ui.filter === 'attention') {
       return metrics.overallAlert === ALERT_LEVEL.OVERDUE || metrics.overallAlert === ALERT_LEVEL.DUE_SOON;
@@ -229,6 +244,11 @@ function filterAndSort(metricsByGliderId) {
 }
 
 function render() {
+  if (activeSiteMap) {
+    activeSiteMap.destroy();
+    activeSiteMap = null;
+  }
+
   const { metricsByGliderId, unassignedModels, summary } = computeModel();
   const { filtered, counts } = filterAndSort(metricsByGliderId);
 
@@ -253,12 +273,25 @@ function render() {
   }
 
   let modalHtml = '';
+  let detailMetricsForMap = null;
   if (ui.modal) {
     const m = ui.modal;
     if (m.type === 'detail') {
       const g = state.gliders.find((x) => x.id === m.gliderId);
       const metrics = g ? metricsByGliderId.get(g.id) : null;
-      if (g && metrics) modalHtml = renderDetailDrawer(g, metrics, state.gliders, ui.detailTab);
+      if (g && metrics) {
+        modalHtml = renderDetailDrawer(
+          g,
+          metrics,
+          state.gliders,
+          ui.detailTab,
+          ui.detailChart,
+          ui.selectedSiteKey
+        );
+        if (ui.detailTab === 'locations' && metrics.mappedSitesCount > 0) {
+          detailMetricsForMap = metrics;
+        }
+      }
     } else if (m.type === 'gliderForm') {
       modalHtml = renderGliderFormModal(m.glider || null);
     } else if (m.type === 'maintenance') {
@@ -283,14 +316,29 @@ function render() {
       ${renderDiscoveryBanner(unassignedModels)}
       ${renderToolbar(ui, counts)}
       ${fleetHtml}
+      <footer class="footer-note">
+        <span>Paraglider Hours Tracker — Open-source pilot tool (not affiliated with XContest.org).</span>
+        <span>Data stays in your browser or syncs via your optional Cloudflare D1 account.</span>
+      </footer>
     </main>
-    <footer class="footer-note">
-      <span>Paraglider Hours Tracker — Open-source pilot tool (not affiliated with XContest.org).</span>
-      <span>Data stays in your browser or syncs via your optional Cloudflare D1 account.</span>
-    </footer>
     ${modalHtml}
     ${ui.toast ? `<div class="toast" role="status">${ui.toast}</div>` : ''}
   `;
+
+  if (detailMetricsForMap) {
+    const mapEl = document.getElementById('wing-site-map');
+    if (mapEl) {
+      activeSiteMap = mountSiteMap(mapEl, detailMetricsForMap.sites, {
+        selectedKey: ui.selectedSiteKey,
+        onSelectSite(key) {
+          ui.selectedSiteKey = key;
+          rootEl.querySelectorAll('[data-action="focus-map-site"]').forEach((row) => {
+            row.classList.toggle('is-selected-row', row.dataset.siteKey === key);
+          });
+        },
+      });
+    }
+  }
 }
 
 function processBookmarkletHash() {
@@ -460,6 +508,14 @@ rootEl.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'toggle-sync-guide') {
+    const hasRealFlights = !state.isSampleData && state.flights.length > 0;
+    const currentlyShown = ui.syncGuideExpanded ?? !hasRealFlights;
+    ui.syncGuideExpanded = !currentlyShown;
+    render();
+    return;
+  }
+
   if (action === 'set-filter') {
     ui.filter = el.dataset.filter;
     render();
@@ -479,9 +535,83 @@ rootEl.addEventListener('click', (e) => {
   }
 
   if (action === 'open-detail') {
+    const gliderId = el.dataset.gliderId;
+    const { metricsByGliderId } = computeModel();
+    const m = metricsByGliderId.get(gliderId);
     ui.detailTab = 'overview';
-    ui.modal = { type: 'detail', gliderId: el.dataset.gliderId };
+    ui.detailChart = {
+      granularity: 'month',
+      anchorIso: m?.lastFlightDate || null,
+    };
+    ui.selectedSiteKey = null;
+    ui.modal = { type: 'detail', gliderId };
     render();
+    return;
+  }
+
+  if (action === 'chart-granularity') {
+    ui.detailChart.granularity = el.dataset.granularity || 'month';
+    render();
+    return;
+  }
+
+  if (action === 'chart-prev' || action === 'chart-next') {
+    const dir = action === 'chart-prev' ? -1 : 1;
+    const { metricsByGliderId } = computeModel();
+    const m = ui.modal?.gliderId ? metricsByGliderId.get(ui.modal.gliderId) : null;
+    const curAnchor = ui.detailChart.anchorIso || m?.lastFlightDate || new Date().toISOString();
+    const shifted = shiftAirtimeAnchor(curAnchor, ui.detailChart.granularity, dir);
+    ui.detailChart.anchorIso = shifted.toISOString();
+    render();
+    return;
+  }
+
+  if (action === 'chart-latest') {
+    const { metricsByGliderId } = computeModel();
+    const m = ui.modal?.gliderId ? metricsByGliderId.get(ui.modal.gliderId) : null;
+    ui.detailChart.anchorIso = m?.lastFlightDate || null;
+    render();
+    return;
+  }
+
+  if (action === 'chart-jump-season') {
+    ui.detailChart.anchorIso = el.dataset.anchor || null;
+    render();
+    return;
+  }
+
+  if (action === 'focus-map-site') {
+    const key = el.dataset.siteKey;
+    ui.selectedSiteKey = key;
+    if (activeSiteMap) {
+      activeSiteMap.focusSite(key);
+      rootEl.querySelectorAll('[data-action="focus-map-site"]').forEach((row) => {
+        row.classList.toggle('is-selected-row', row.dataset.siteKey === key);
+      });
+    }
+    return;
+  }
+
+  if (action === 'apply-mfr-spec') {
+    const form = el.closest('form');
+    if (form) {
+      const mfr = form.querySelector('#f-mfr')?.value || '';
+      const model = form.querySelector('#f-model')?.value || '';
+      const faiClass = form.querySelector('#f-class')?.value || 'EN-B';
+      const spec = lookupManufacturerSpec(mfr, model, faiClass);
+      const setV = (id, v) => {
+        const input = form.querySelector(`#${id}`);
+        if (input) input.value = String(v);
+      };
+      setV('f-trim-h', spec.trimHours);
+      setV('f-trim-m', spec.trimMonths);
+      setV('f-check-h', spec.checkHours);
+      setV('f-check-m', spec.checkMonths);
+      const textEl = form.querySelector('#spec-suggestion-text');
+      if (textEl) {
+        textEl.innerHTML = `<strong>Applied ${spec.brandName} intervals</strong> (${spec.source}): ${spec.trimHours}h / ${spec.trimMonths}mo trim &middot; ${spec.checkHours}h / ${spec.checkMonths}mo full check`;
+      }
+    }
     return;
   }
 
@@ -523,11 +653,13 @@ rootEl.addEventListener('click', (e) => {
     const full = el.dataset.model || 'Unknown Glider';
     const faiClass = el.dataset.class || 'EN-B';
     const parts = full.trim().split(/\s+/);
-    const defaults = getDefaultIntervals(faiClass);
+    const mfr = parts[0] || full;
+    const model = parts.slice(1).join(' ') || full;
+    const spec = lookupManufacturerSpec(mfr, model, faiClass);
     state.gliders.unshift({
       id: `glider-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      manufacturer: parts[0] || full,
-      model: parts.slice(1).join(' ') || full,
+      manufacturer: mfr,
+      model,
       xcontestModelName: full,
       nickname: '',
       size: '',
@@ -539,10 +671,10 @@ rootEl.addEventListener('click', (e) => {
       initialHours: 0,
       kitingHours: 0,
       kitingWearWeight: 1.0,
-      trimIntervalHours: defaults.trimHours,
-      trimIntervalMonths: defaults.trimMonths,
-      inspectionIntervalHours: defaults.checkHours,
-      inspectionIntervalMonths: defaults.checkMonths,
+      trimIntervalHours: spec.trimHours,
+      trimIntervalMonths: spec.trimMonths,
+      inspectionIntervalHours: spec.checkHours,
+      inspectionIntervalMonths: spec.checkMonths,
       notes: '',
       updatedAt: new Date().toISOString(),
     });
@@ -640,6 +772,37 @@ rootEl.addEventListener('click', (e) => {
   }
 });
 
+function refreshGliderFormSpec(form, { autoFillIfNew = false } = {}) {
+  if (!form || form.dataset.form !== 'glider') return;
+  const mfr = form.querySelector('#f-mfr')?.value || '';
+  const model = form.querySelector('#f-model')?.value || '';
+  const faiClass = form.querySelector('#f-class')?.value || 'EN-B';
+  const spec = lookupManufacturerSpec(mfr, model, faiClass);
+
+  const textEl = form.querySelector('#spec-suggestion-text');
+  if (textEl) {
+    textEl.textContent = `${spec.matched ? `${spec.brandName} recommendation` : 'Baseline recommendation'} (${spec.source}): ${spec.trimHours}h / ${spec.trimMonths}mo trim · ${spec.checkHours}h / ${spec.checkMonths}mo full check`;
+  }
+
+  if (autoFillIfNew && form.dataset.isEdit === '0') {
+    const setV = (id, v) => {
+      const input = form.querySelector(`#${id}`);
+      if (input) input.value = String(v);
+    };
+    setV('f-trim-h', spec.trimHours);
+    setV('f-trim-m', spec.trimMonths);
+    setV('f-check-h', spec.checkHours);
+    setV('f-check-m', spec.checkMonths);
+  }
+}
+
+rootEl.addEventListener('input', (e) => {
+  const target = e.target;
+  if (target.id === 'f-mfr' || target.id === 'f-model') {
+    refreshGliderFormSpec(target.closest('form'), { autoFillIfNew: true });
+  }
+});
+
 rootEl.addEventListener('change', async (e) => {
   const target = e.target;
   if (target.id === 'sort-select') {
@@ -658,18 +821,7 @@ rootEl.addEventListener('change', async (e) => {
   }
 
   if (target.id === 'f-class') {
-    const form = target.closest('form');
-    if (form && !form.dataset.gliderId) {
-      const d = getDefaultIntervals(target.value);
-      const setV = (id, v) => {
-        const input = form.querySelector(`#${id}`);
-        if (input) input.value = String(v);
-      };
-      setV('f-trim-h', d.trimHours);
-      setV('f-trim-m', d.trimMonths);
-      setV('f-check-h', d.checkHours);
-      setV('f-check-m', d.checkMonths);
-    }
+    refreshGliderFormSpec(target.closest('form'), { autoFillIfNew: true });
     return;
   }
 
@@ -771,6 +923,7 @@ rootEl.addEventListener('submit', async (e) => {
       faiClass: String(fd.get('faiClass') || '').trim(),
       serialNumber: String(fd.get('serialNumber') || '').trim(),
       purchaseDate: String(fd.get('purchaseDate') || '').trim() || null,
+      retiredDate: String(fd.get('retiredDate') || '').trim() || null,
       status: String(fd.get('status') || GLIDER_STATUS.ACTIVE),
       initialHours: Math.max(0, Number(fd.get('initialHours')) || 0),
       kitingHours: Math.max(0, Number(fd.get('kitingHours')) || 0),

@@ -22,6 +22,7 @@ export const GLIDER_STATUS = {
   ACTIVE: 'active',
   BACKUP: 'backup',
   DEMO: 'demo',
+  SOLD: 'sold',
   RETIRED: 'retired',
 };
 
@@ -170,7 +171,15 @@ export function buildMonthlySeries(flights, now = new Date(), monthsCount = 12) 
     const d = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - i, 1));
     const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     const label = d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
-    const bucket = { key, label, year: d.getUTCFullYear(), seconds: 0, hours: 0, flights: 0 };
+    const bucket = {
+      key,
+      label,
+      fullLabel: `${label} ${d.getUTCFullYear()}`,
+      year: d.getUTCFullYear(),
+      seconds: 0,
+      hours: 0,
+      flights: 0,
+    };
     buckets.push(bucket);
     lookup.set(key, bucket);
   }
@@ -192,6 +201,262 @@ export function buildMonthlySeries(flights, now = new Date(), monthsCount = 12) 
   }
 
   return buckets;
+}
+
+function startOfUtcWeek(date) {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = d.getUTCDay(); // 0=Sun..6=Sat -> Monday start
+  const diff = (day + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - diff);
+  return d;
+}
+
+function fmtShortMonthDay(date) {
+  return date.toLocaleString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+function fmtMonthYear(date) {
+  return date.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+/**
+ * Shift an airtime chart anchor earlier (dir = -1) or later (dir = +1).
+ */
+export function shiftAirtimeAnchor(anchorDate, granularity = 'month', dir = -1) {
+  const base = anchorDate instanceof Date ? new Date(anchorDate.getTime()) : new Date(anchorDate || Date.now());
+  if (Number.isNaN(base.getTime())) return new Date();
+  const sign = dir < 0 ? -1 : 1;
+  if (granularity === 'day') {
+    base.setUTCDate(base.getUTCDate() + sign * 15);
+    return base;
+  }
+  if (granularity === 'week') {
+    base.setUTCDate(base.getUTCDate() + sign * 42); // 6 weeks
+    return base;
+  }
+  return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + sign * 6, 15));
+}
+
+/**
+ * Build a scrollable airtime series at 'month' (12 mo), 'week' (12 wk), or 'day' (30 d) granularity.
+ * Auto-anchors to the wing's most recent flight when anchorDate is omitted so older/sold wings
+ * immediately display their active flying period instead of an empty chart.
+ */
+export function buildAirtimeSeries(
+  flights = [],
+  { granularity = 'month', anchorDate = null, now = new Date() } = {}
+) {
+  const validDates = (flights || [])
+    .map((f) => new Date(f.date))
+    .filter((d) => !Number.isNaN(d.getTime()))
+    .sort((a, b) => a.getTime() - b.getTime());
+
+  const earliestFlight = validDates[0] || null;
+  const latestFlight = validDates[validDates.length - 1] || null;
+  const fallbackNow = now instanceof Date ? now : new Date(now);
+  const rawAnchor = anchorDate ? new Date(anchorDate) : latestFlight || fallbackNow;
+  const anchor = Number.isNaN(rawAnchor.getTime()) ? fallbackNow : rawAnchor;
+
+  const buckets = [];
+  const lookup = new Map();
+  let windowStart;
+  let windowEnd;
+  let rangeLabel = '';
+
+  if (granularity === 'day') {
+    const count = 30;
+    const endDay = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), anchor.getUTCDate()));
+    windowStart = new Date(endDay.getTime());
+    windowStart.setUTCDate(endDay.getUTCDate() - (count - 1));
+    windowEnd = new Date(Date.UTC(endDay.getUTCFullYear(), endDay.getUTCMonth(), endDay.getUTCDate(), 23, 59, 59, 999));
+
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const d = new Date(endDay.getTime());
+      d.setUTCDate(endDay.getUTCDate() - i);
+      const key = d.toISOString().slice(0, 10);
+      const showTick = i === 0 || i === count - 1 || (i % 5 === 0 && i >= 4 && i <= count - 5);
+      const label = showTick ? fmtShortMonthDay(d) : '';
+      const bucket = {
+        key,
+        label,
+        fullLabel: `${fmtShortMonthDay(d)}, ${d.getUTCFullYear()}`,
+        seconds: 0,
+        hours: 0,
+        flights: 0,
+      };
+      buckets.push(bucket);
+      lookup.set(key, bucket);
+    }
+    rangeLabel = `${fmtShortMonthDay(windowStart)} – ${fmtShortMonthDay(endDay)}, ${endDay.getUTCFullYear()}`;
+  } else if (granularity === 'week') {
+    const count = 12;
+    const endWeekStart = startOfUtcWeek(anchor);
+    windowStart = new Date(endWeekStart.getTime());
+    windowStart.setUTCDate(endWeekStart.getUTCDate() - (count - 1) * 7);
+    windowEnd = new Date(endWeekStart.getTime());
+    windowEnd.setUTCDate(endWeekStart.getUTCDate() + 6);
+    windowEnd.setUTCHours(23, 59, 59, 999);
+
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const ws = new Date(endWeekStart.getTime());
+      ws.setUTCDate(endWeekStart.getUTCDate() - i * 7);
+      const we = new Date(ws.getTime());
+      we.setUTCDate(ws.getUTCDate() + 6);
+      const key = ws.toISOString().slice(0, 10);
+      const bucket = {
+        key,
+        label: fmtShortMonthDay(ws),
+        fullLabel: `Wk of ${fmtShortMonthDay(ws)} – ${fmtShortMonthDay(we)}, ${ws.getUTCFullYear()}`,
+        seconds: 0,
+        hours: 0,
+        flights: 0,
+      };
+      buckets.push(bucket);
+      lookup.set(key, bucket);
+    }
+    rangeLabel = `${fmtShortMonthDay(windowStart)} – ${fmtShortMonthDay(windowEnd)}, ${windowEnd.getUTCFullYear()}`;
+  } else {
+    const count = 12;
+    const endMonth = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), 1));
+    windowStart = new Date(Date.UTC(endMonth.getUTCFullYear(), endMonth.getUTCMonth() - (count - 1), 1));
+    windowEnd = new Date(Date.UTC(endMonth.getUTCFullYear(), endMonth.getUTCMonth() + 1, 0, 23, 59, 59, 999));
+
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(endMonth.getUTCFullYear(), endMonth.getUTCMonth() - i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const mon = d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
+      const shortYr = String(d.getUTCFullYear()).slice(-2);
+      const label = d.getUTCMonth() === 0 || i === count - 1 ? `${mon} '${shortYr}` : mon;
+      const bucket = {
+        key,
+        label,
+        fullLabel: `${mon} ${d.getUTCFullYear()}`,
+        year: d.getUTCFullYear(),
+        seconds: 0,
+        hours: 0,
+        flights: 0,
+      };
+      buckets.push(bucket);
+      lookup.set(key, bucket);
+    }
+    rangeLabel = `${fmtMonthYear(windowStart)} – ${fmtMonthYear(endMonth)}`;
+  }
+
+  let totalSecondsInWindow = 0;
+  let totalFlightsInWindow = 0;
+
+  for (const f of flights || []) {
+    if (!f.date) continue;
+    const d = new Date(f.date);
+    if (Number.isNaN(d.getTime())) continue;
+    let key;
+    if (granularity === 'day') {
+      key = d.toISOString().slice(0, 10);
+    } else if (granularity === 'week') {
+      key = startOfUtcWeek(d).toISOString().slice(0, 10);
+    } else {
+      key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    }
+    const bucket = lookup.get(key);
+    if (bucket) {
+      bucket.seconds += f.durationSec || 0;
+      bucket.flights += 1;
+      totalSecondsInWindow += f.durationSec || 0;
+      totalFlightsInWindow += 1;
+    }
+  }
+
+  for (const b of buckets) {
+    b.hours = Math.round((b.seconds / 3600) * 10) / 10;
+  }
+
+  const latestCeiling = latestFlight && latestFlight.getTime() > fallbackNow.getTime() ? latestFlight : fallbackNow;
+  const hasEarlier = Boolean(earliestFlight && earliestFlight.getTime() < windowStart.getTime());
+  const hasLater = windowEnd.getTime() < latestCeiling.getTime() - 24 * 3600 * 1000;
+
+  return {
+    granularity,
+    anchorIso: anchor.toISOString(),
+    rangeLabel,
+    windowStartIso: windowStart.toISOString(),
+    windowEndIso: windowEnd.toISOString(),
+    hasEarlier,
+    hasLater,
+    totalHoursInWindow: Math.round((totalSecondsInWindow / 3600) * 10) / 10,
+    totalFlightsInWindow,
+    buckets,
+  };
+}
+
+/**
+ * Aggregate launch locations (name, country, averaged GPS coordinates, hours, flights, best XC)
+ * for a wing's flights.
+ */
+export function computeSiteBreakdown(flights = []) {
+  const siteMap = new Map();
+
+  for (const f of flights || []) {
+    const rawName = String(f.takeoff || '').trim() || 'Unknown Launch';
+    const hasCoords = Number.isFinite(Number(f.lat)) && Number.isFinite(Number(f.lon)) && (Number(f.lat) !== 0 || Number(f.lon) !== 0);
+    const lat = hasCoords ? Number(f.lat) : null;
+    const lon = hasCoords ? Number(f.lon) : null;
+
+    const key =
+      rawName !== 'Unknown Launch'
+        ? `${rawName.toLowerCase()}|${String(f.country || '').toUpperCase()}`
+        : hasCoords
+          ? `coord:${lat.toFixed(2)},${lon.toFixed(2)}`
+          : 'unknown';
+
+    let entry = siteMap.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        name: rawName,
+        country: String(f.country || '').toUpperCase(),
+        flights: 0,
+        seconds: 0,
+        maxDistanceKm: 0,
+        latSum: 0,
+        lonSum: 0,
+        coordCount: 0,
+        lastFlightDate: f.date || null,
+      };
+      siteMap.set(key, entry);
+    }
+
+    entry.flights += 1;
+    entry.seconds += f.durationSec || 0;
+    entry.maxDistanceKm = Math.max(entry.maxDistanceKm, Number(f.distanceKm) || 0);
+    if (f.date && (!entry.lastFlightDate || f.date > entry.lastFlightDate)) {
+      entry.lastFlightDate = f.date;
+    }
+    if (hasCoords) {
+      entry.latSum += lat;
+      entry.lonSum += lon;
+      entry.coordCount += 1;
+    }
+  }
+
+  const sites = Array.from(siteMap.values())
+    .map((s) => ({
+      key: s.key,
+      name: s.name,
+      country: s.country,
+      flights: s.flights,
+      hours: Math.round((s.seconds / 3600) * 10) / 10,
+      maxDistanceKm: Math.round(s.maxDistanceKm * 10) / 10,
+      lat: s.coordCount > 0 ? Math.round((s.latSum / s.coordCount) * 100000) / 100000 : null,
+      lon: s.coordCount > 0 ? Math.round((s.lonSum / s.coordCount) * 100000) / 100000 : null,
+      lastFlightDate: s.lastFlightDate,
+    }))
+    .sort((a, b) => b.hours - a.hours || b.flights - a.flights);
+
+  return {
+    sites,
+    mappedCount: sites.filter((s) => s.lat !== null && s.lon !== null).length,
+    totalCount: sites.length,
+  };
 }
 
 export function computeGliderMetrics(glider, assignedFlights, maintenanceEvents, now = new Date()) {
@@ -241,7 +506,10 @@ export function computeGliderMetrics(glider, assignedFlights, maintenanceEvents,
   const checkHourLimit = glider.inspectionIntervalHours ?? defaults.checkHours;
   const checkMonthLimit = glider.inspectionIntervalMonths ?? defaults.checkMonths;
 
-  const isTracked = glider.status !== GLIDER_STATUS.RETIRED && glider.status !== GLIDER_STATUS.DEMO;
+  const isTracked =
+    glider.status !== GLIDER_STATUS.RETIRED &&
+    glider.status !== GLIDER_STATUS.SOLD &&
+    glider.status !== GLIDER_STATUS.DEMO;
 
   const inactiveSchedule = (hoursSince, monthsSince, hourLimit, monthLimit) => ({
     level: ALERT_LEVEL.NONE,
@@ -289,10 +557,11 @@ export function computeGliderMetrics(glider, assignedFlights, maintenanceEvents,
   const seasonMap = new Map();
   for (const f of flights) {
     const season = f.season || getXContestSeason(f.date);
-    const entry = seasonMap.get(season) || { season, flights: 0, seconds: 0, distanceKm: 0 };
+    const entry = seasonMap.get(season) || { season, flights: 0, seconds: 0, distanceKm: 0, lastDate: f.date };
     entry.flights += 1;
     entry.seconds += f.durationSec || 0;
     entry.distanceKm += f.distanceKm || 0;
+    if (f.date && (!entry.lastDate || f.date > entry.lastDate)) entry.lastDate = f.date;
     seasonMap.set(season, entry);
   }
   const bySeason = Array.from(seasonMap.values())
@@ -302,7 +571,11 @@ export function computeGliderMetrics(glider, assignedFlights, maintenanceEvents,
       flights: s.flights,
       hours: secondsToHours(s.seconds),
       distanceKm: Math.round(s.distanceKm * 10) / 10,
+      lastDate: s.lastDate,
     }));
+
+  const siteSummary = computeSiteBreakdown(flights);
+  const anchorForDefaultSeries = lastFlightDate ? new Date(lastFlightDate) : now;
 
   return {
     gliderId: glider.id,
@@ -324,7 +597,9 @@ export function computeGliderMetrics(glider, assignedFlights, maintenanceEvents,
     inspectionStatus,
     overallAlert,
     bySeason,
-    monthlySeries: buildMonthlySeries(flights, now, 12),
+    sites: siteSummary.sites,
+    mappedSitesCount: siteSummary.mappedCount,
+    monthlySeries: buildMonthlySeries(flights, anchorForDefaultSeries, 12),
     flights,
     events,
   };

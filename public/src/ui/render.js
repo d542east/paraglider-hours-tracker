@@ -1,15 +1,17 @@
 /**
- * Pure HTML & SVG renderers for the standalone Paraglider Hours Tracker dashboard.
+ * Pure HTML & SVG renderers for the Paraglider Hours Tracker dark dashboard.
  */
 
 import {
   ALERT_LEVEL,
   GLIDER_STATUS,
   MAINTENANCE_LABELS,
+  buildAirtimeSeries,
   formatHours,
-  getXContestSeason,
   secondsToHours,
 } from '../core/metrics.js';
+import { getGliderEmblem } from '../core/brandLogos.js';
+import { lookupManufacturerSpec } from '../core/manufacturerCatalog.js';
 
 export function esc(value) {
   return String(value ?? '')
@@ -36,15 +38,46 @@ function badgeHtml(level) {
   return `<span class="badge badge-${esc(level)}">${esc(map[level] || 'Untracked')}</span>`;
 }
 
+function statusBadgeHtml(glider, metrics) {
+  if (glider.status === GLIDER_STATUS.SOLD) {
+    return `<span class="badge badge-sold">Sold</span>`;
+  }
+  if (glider.status === GLIDER_STATUS.RETIRED) {
+    return `<span class="badge badge-neutral">Retired</span>`;
+  }
+  if (glider.status === GLIDER_STATUS.DEMO) {
+    return `<span class="badge badge-neutral">Demo</span>`;
+  }
+  return badgeHtml(metrics.overallAlert);
+}
+
 function statusLabel(status) {
   return (
     {
       active: 'Active',
       backup: 'Backup',
       demo: 'Demo / Borrowed',
+      sold: 'Sold',
       retired: 'Retired',
     }[status] || status
   );
+}
+
+function renderWingEmblemHtml(glider, size = 'card') {
+  const emblem = getGliderEmblem(glider.manufacturer, glider.model);
+  if (size === 'table') {
+    return `<span class="table-emblem" title="${esc(emblem.brandName)}">${emblem.brandSvg}</span>`;
+  }
+  return `
+    <span class="wing-emblem" title="${esc(`${emblem.brandName}${emblem.modelBadgeLabel ? ` · ${emblem.modelBadgeLabel}` : ''}`)}">
+      ${emblem.brandSvg}
+      ${
+        emblem.modelBadgeSvg
+          ? `<span class="wing-model-chip" title="${esc(emblem.modelBadgeLabel)}">${emblem.modelBadgeSvg}</span>`
+          : ''
+      }
+    </span>
+  `;
 }
 
 function meterHtml(label, schedule) {
@@ -90,8 +123,8 @@ export function renderTopbar(cloudSession, cloudUi) {
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 32 32">
-              <path d="M4 16 C10 8, 22 8, 28 16 C22 14, 10 14, 4 16 Z" fill="#df6308"/>
-              <path d="M16 15 L16 25 M10 15 L16 23 L22 15" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round"/>
+              <path d="M4 16 C10 8, 22 8, 28 16 C22 14, 10 14, 4 16 Z" fill="#f97316"/>
+              <path d="M16 15 L16 25 M10 15 L16 23 L22 15" stroke="#f1f5f9" stroke-width="2" fill="none" stroke-linecap="round"/>
             </svg>
           </span>
           <div>
@@ -129,15 +162,29 @@ export function renderBookmarkletPanel(state, ui, bookmarkletHref) {
     !state.isSampleData && state.pilot?.username
       ? `Pilot: <strong>${esc(state.pilot.username)}</strong> &middot; `
       : '';
+  const hasRealFlights = !state.isSampleData && state.flights.length > 0;
+  const showGuide = ui.syncGuideExpanded ?? !hasRealFlights;
 
   return `
-    <section class="sync-panel" aria-label="XContest bookmarklet sync">
+    <section class="sync-panel ${showGuide ? '' : 'is-compact'}" aria-label="XContest bookmarklet sync">
       <div class="bm-header">
         <div class="bm-intro">
-          <div class="bm-title">One-Click XContest Sync <span class="bm-pill">Bookmarklet</span></div>
-          <p class="bm-desc">
-            Reads flights directly from your signed-in XContest <strong>My flights</strong> page in your browser — works for both public and private flights with no server login.
-          </p>
+          <div class="bm-title">
+            One-Click XContest Sync
+            <span class="bm-pill">Bookmarklet</span>
+            ${
+              hasRealFlights
+                ? `<button type="button" class="link-btn" style="font-size:12px;font-weight:500;" data-action="toggle-sync-guide">${showGuide ? 'Hide setup guide' : 'Setup guide'}</button>`
+                : ''
+            }
+          </div>
+          ${
+            showGuide
+              ? `<p class="bm-desc">
+                  Reads flights and launch coordinates directly from your signed-in XContest <strong>My flights</strong> page — works for public and private flights with no server login.
+                </p>`
+              : ''
+          }
         </div>
 
         <div class="bm-actions">
@@ -166,11 +213,15 @@ export function renderBookmarkletPanel(state, ui, bookmarkletHref) {
         </div>
       </div>
 
-      <ol class="bm-steps">
-        <li><span class="bm-step-num">1</span><span><strong>Drag</strong> the orange button onto your bookmarks bar once (or click <em>Copy Code</em> to save manually).</span></li>
-        <li><span class="bm-step-num">2</span><span>Open your XContest <strong>My flights</strong> page and choose any season you want to pull.</span></li>
-        <li><span class="bm-step-num">3</span><span><strong>Click</strong> the bookmark — flights and airtime import directly into this browser.</span></li>
-      </ol>
+      ${
+        showGuide
+          ? `<ol class="bm-steps">
+              <li><span class="bm-step-num">1</span><span><strong>Drag</strong> the orange button onto your bookmarks bar once (or click <em>Copy Code</em>).</span></li>
+              <li><span class="bm-step-num">2</span><span>Open your XContest <strong>My flights</strong> page and select any season you want to sync.</span></li>
+              <li><span class="bm-step-num">3</span><span><strong>Click</strong> the bookmark — flights, airtime, and launch coordinates import directly into this browser.</span></li>
+            </ol>`
+          : ''
+      }
 
       ${
         ui.syncStatus
@@ -187,7 +238,7 @@ export function renderBookmarkletPanel(state, ui, bookmarkletHref) {
 
       <div class="sync-meta-bar">
         <div class="num">
-          ${pilotLabel}${lastSynced ? `Last synced: <strong>${esc(lastSynced)}</strong> &middot; ` : ''}<strong>${state.flights.length}</strong> flights stored locally (private in your browser)
+          ${pilotLabel}${lastSynced ? `Last synced: <strong>${esc(lastSynced)}</strong> &middot; ` : ''}<strong>${state.flights.length}</strong> flights stored locally
         </div>
         <div>
           Prefer files?
@@ -253,7 +304,7 @@ export function renderDiscoveryBanner(unassignedModels) {
     <section class="discovery-banner" aria-label="Untracked gliders found">
       <div>
         <div class="discovery-title">Untracked glider models found in your flights</div>
-        <div class="discovery-desc">Add a wing in one click to start tracking trim and inspection wear, or leave demo flights untracked.</div>
+        <div class="discovery-desc">Add a wing in one click with manufacturer-matched trim and check intervals, or leave demo flights untracked.</div>
       </div>
       <div class="discovery-chips">
         ${unassignedModels
@@ -277,6 +328,7 @@ export function renderToolbar(ui, counts) {
     { id: 'active', label: `Active (${counts.active})` },
     { id: 'all', label: `All (${counts.all})` },
     { id: 'attention', label: `Attention (${counts.attention})` },
+    { id: 'sold', label: `Sold (${counts.sold})` },
     { id: 'retired', label: `Retired (${counts.retired})` },
   ];
 
@@ -309,20 +361,24 @@ export function renderToolbar(ui, counts) {
 }
 
 export function renderWingCard(glider, metrics) {
-  const isRetired = glider.status === GLIDER_STATUS.RETIRED;
+  const isMuted = glider.status === GLIDER_STATUS.RETIRED || glider.status === GLIDER_STATUS.SOLD;
   const subParts = [glider.nickname, glider.size, glider.serialNumber ? `S/N ${glider.serialNumber}` : null].filter(Boolean);
+  const siteCount = metrics.sites?.filter((s) => s.name !== 'Unknown Launch').length || 0;
 
   return `
-    <article class="card ${isRetired ? 'is-retired' : ''}">
+    <article class="card ${isMuted ? 'is-muted-status' : ''}">
       <div class="card-head">
-        <div style="min-width:0;">
-          <h2 class="card-model">
-            ${esc(glider.manufacturer)} ${esc(glider.model)}
-            ${glider.faiClass ? `<span class="class-tag">${esc(glider.faiClass)}</span>` : ''}
-          </h2>
-          <div class="card-meta">${esc(subParts.join(' · ') || statusLabel(glider.status))}</div>
+        <div class="card-identity">
+          ${renderWingEmblemHtml(glider, 'card')}
+          <div style="min-width:0;">
+            <h2 class="card-model">
+              ${esc(glider.manufacturer)} ${esc(glider.model)}
+              ${glider.faiClass ? `<span class="class-tag">${esc(glider.faiClass)}</span>` : ''}
+            </h2>
+            <div class="card-meta">${esc(subParts.join(' · ') || statusLabel(glider.status))}</div>
+          </div>
         </div>
-        ${isRetired ? `<span class="badge badge-neutral">Retired</span>` : badgeHtml(metrics.overallAlert)}
+        ${statusBadgeHtml(glider, metrics)}
       </div>
 
       <div class="hours-band">
@@ -354,9 +410,14 @@ export function renderWingCard(glider, metrics) {
       </div>
 
       <div class="card-footer">
-        <span class="hint num">
-          ${metrics.latestPorositySec ? `Porosity: <strong>${metrics.latestPorositySec} s</strong>` : `Status: ${esc(statusLabel(glider.status))}`}
-        </span>
+        <div class="card-footer-meta num">
+          ${
+            metrics.latestPorositySec
+              ? `<span>Porosity: <strong style="color:var(--ink);">${metrics.latestPorositySec} s</strong></span>`
+              : `<span>${esc(statusLabel(glider.status))}</span>`
+          }
+          ${siteCount > 0 ? `<span>&middot; ${siteCount} site${siteCount === 1 ? '' : 's'}</span>` : ''}
+        </div>
         <div style="display:flex;gap:6px;">
           <button type="button" class="btn btn-sm" data-action="open-maintenance" data-glider-id="${esc(glider.id)}">Log Service</button>
           <button type="button" class="btn btn-sm btn-primary" data-action="open-detail" data-glider-id="${esc(glider.id)}">Details</button>
@@ -386,19 +447,23 @@ export function renderWingTable(items) {
         <tbody>
           ${items
             .map(({ glider, metrics }) => {
-              const isRetired = glider.status === GLIDER_STATUS.RETIRED;
               return `
               <tr>
                 <td>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <button type="button" class="link-btn" data-action="open-detail" data-glider-id="${esc(glider.id)}">
-                      ${esc(glider.manufacturer)} ${esc(glider.model)}
-                    </button>
-                    ${glider.faiClass ? `<span class="class-tag">${esc(glider.faiClass)}</span>` : ''}
+                  <div style="display:flex;align-items:center;gap:9px;">
+                    ${renderWingEmblemHtml(glider, 'table')}
+                    <div>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <button type="button" class="link-btn" data-action="open-detail" data-glider-id="${esc(glider.id)}">
+                          ${esc(glider.manufacturer)} ${esc(glider.model)}
+                        </button>
+                        ${glider.faiClass ? `<span class="class-tag">${esc(glider.faiClass)}</span>` : ''}
+                      </div>
+                      <div class="hint">${esc([glider.nickname, glider.size].filter(Boolean).join(' · '))}</div>
+                    </div>
                   </div>
-                  <div class="hint">${esc([glider.nickname, glider.size].filter(Boolean).join(' · '))}</div>
                 </td>
-                <td>${isRetired ? `<span class="badge badge-neutral">Retired</span>` : badgeHtml(metrics.overallAlert)}</td>
+                <td>${statusBadgeHtml(glider, metrics)}</td>
                 <td class="mono"><strong>${metrics.totalWearHours.toFixed(1)} h</strong></td>
                 <td class="num">${metrics.flightCount}</td>
                 <td class="num">${metrics.trimStatus.hoursSince.toFixed(1)} / ${metrics.trimStatus.hourLimit || '—'} h</td>
@@ -418,55 +483,79 @@ export function renderWingTable(items) {
   `;
 }
 
-export function renderMonthlyChartSvg(series) {
-  const width = 560;
-  const height = 148;
-  const padLeft = 28;
+export function renderAirtimeChartSvg(seriesObj) {
+  const buckets = Array.isArray(seriesObj) ? seriesObj : seriesObj?.buckets || [];
+  const granularity = Array.isArray(seriesObj) ? 'month' : seriesObj?.granularity || 'month';
+  const width = 580;
+  const height = 160;
+  const padLeft = 32;
   const padRight = 10;
-  const padTop = 14;
-  const padBottom = 26;
+  const padTop = 18;
+  const padBottom = 28;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
-  const maxVal = Math.max(5, ...series.map((s) => s.hours));
-  const step = plotW / series.length;
-  const barW = Math.max(14, Math.min(30, step - 10));
+  const rawMax = Math.max(0, ...buckets.map((s) => s.hours));
+  const maxVal = granularity === 'day' ? Math.max(2, Math.ceil(rawMax)) : Math.max(4, Math.ceil(rawMax));
+  const step = plotW / Math.max(1, buckets.length);
+  const barW =
+    granularity === 'day'
+      ? Math.max(8, Math.min(14, step - 4))
+      : Math.max(14, Math.min(28, step - 10));
 
   const grids = [0, 0.5, 1].map((f) => {
     const y = padTop + plotH * (1 - f);
+    const valLabel = maxVal <= 4 ? (maxVal * f).toFixed(1) : String(Math.round(maxVal * f));
     return `
-      <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="3 3" />
-      <text x="${padLeft - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b">${Math.round(maxVal * f)}h</text>
+      <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)" stroke-dasharray="3 3" />
+      <text x="${padLeft - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#64748b" font-family="JetBrains Mono,monospace">${valLabel}h</text>
     `;
   });
 
-  const bars = series.map((s, idx) => {
+  const bars = buckets.map((s, idx) => {
     const h = (s.hours / maxVal) * plotH;
     const x = padLeft + idx * step + (step - barW) / 2;
     const y = padTop + plotH - h;
     const lx = padLeft + idx * step + step / 2;
+    const showValue = s.hours > 0 && (granularity !== 'day' || s.hours >= maxVal * 0.25);
     return `
-      <g>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="3" fill="${s.hours > 0 ? '#0b5ed7' : '#dce4ee'}">
-          <title>${esc(s.label)} ${s.year}: ${s.hours.toFixed(1)} h (${s.flights} flights)</title>
+      <g class="chart-bar-group">
+        <rect class="chart-bar-rect" x="${x.toFixed(1)}" y="${(s.hours > 0 ? y : padTop + plotH - 2).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="3" fill="${s.hours > 0 ? '#f97316' : 'rgba(148,163,184,0.12)'}">
+          <title>${esc(s.fullLabel || s.label)}: ${s.hours.toFixed(1)} h (${s.flights} flight${s.flights === 1 ? '' : 's'})</title>
         </rect>
-        ${s.hours > 0 ? `<text x="${lx.toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#334155" font-weight="600">${s.hours.toFixed(1)}</text>` : ''}
-        <text x="${lx.toFixed(1)}" y="${height - 8}" text-anchor="middle" font-size="10" fill="#64748b">${esc(s.label)}</text>
+        ${
+          showValue
+            ? `<text x="${lx.toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" font-size="9" fill="#e2e8f0" font-weight="600" font-family="JetBrains Mono,monospace">${s.hours.toFixed(1)}</text>`
+            : ''
+        }
+        ${
+          s.label
+            ? `<text x="${lx.toFixed(1)}" y="${height - 8}" text-anchor="middle" font-size="9.5" fill="#94a3b8">${esc(s.label)}</text>`
+            : ''
+        }
       </g>
     `;
   });
 
-  return `<svg style="width:100%;height:auto;display:block;" viewBox="0 0 ${width} ${height}" role="img" aria-label="Monthly flight hours">${grids.join('')}${bars.join('')}</svg>`;
+  return `<svg style="width:100%;height:auto;display:block;" viewBox="0 0 ${width} ${height}" role="img" aria-label="Flight hours chart">${grids.join('')}${bars.join('')}</svg>`;
 }
 
-export function renderDetailDrawer(glider, metrics, allGliders, activeTab) {
+export function renderDetailDrawer(glider, metrics, allGliders, activeTab, detailChart = {}, selectedSiteKey = null) {
+  const siteCount = metrics.sites?.filter((s) => s.name !== 'Unknown Launch').length || 0;
+  const spec = lookupManufacturerSpec(glider.manufacturer, glider.model, glider.faiClass);
+
   const tabs = [
     { id: 'overview', label: 'Overview' },
+    { id: 'locations', label: `Locations (${siteCount || metrics.sites?.length || 0})` },
     { id: 'maintenance', label: `Maintenance (${metrics.events.length})` },
     { id: 'flights', label: `Flights (${metrics.flightCount})` },
   ];
 
   let bodyHtml = '';
   if (activeTab === 'overview') {
+    const granularity = detailChart.granularity || 'month';
+    const anchorDate = detailChart.anchorIso || metrics.lastFlightDate || null;
+    const series = buildAirtimeSeries(metrics.flights, { granularity, anchorDate });
+
     bodyHtml = `
       <div class="breakdown-grid">
         <div class="breakdown-item">
@@ -491,13 +580,41 @@ export function renderDetailDrawer(glider, metrics, allGliders, activeTab) {
         ${meterHtml(`Full Check (every ${metrics.inspectionStatus.hourLimit || '—'} h or ${metrics.inspectionStatus.monthLimit || '—'} mo)`, metrics.inspectionStatus)}
       </div>
 
+      ${
+        spec.matched
+          ? `<div class="spec-banner">
+              <span><strong>${esc(spec.brandName)} guidance</strong> (${esc(spec.source)}): ${esc(spec.note)}</span>
+            </div>`
+          : ''
+      }
+
       <div class="chart-box">
-        <h3 class="chart-title">Monthly Airtime (Last 12 Months)</h3>
-        ${renderMonthlyChartSvg(metrics.monthlySeries)}
+        <div class="chart-head">
+          <h3 class="chart-title">Airtime Activity</h3>
+          <div class="tabs" role="group" aria-label="Chart granularity">
+            <button type="button" class="tab ${granularity === 'month' ? 'is-active' : ''}" data-action="chart-granularity" data-granularity="month">Month</button>
+            <button type="button" class="tab ${granularity === 'week' ? 'is-active' : ''}" data-action="chart-granularity" data-granularity="week">Week</button>
+            <button type="button" class="tab ${granularity === 'day' ? 'is-active' : ''}" data-action="chart-granularity" data-granularity="day">Day</button>
+          </div>
+        </div>
+        <div class="chart-nav">
+          <div class="chart-range num">
+            <strong>${esc(series.rangeLabel)}</strong> &middot; ${series.totalHoursInWindow.toFixed(1)} h (${series.totalFlightsInWindow} flt${series.totalFlightsInWindow === 1 ? '' : 's'})
+          </div>
+          <div class="chart-nav-btns">
+            <button type="button" id="btn-chart-prev" class="btn btn-sm" data-action="chart-prev" ${series.hasEarlier ? '' : 'disabled'} title="Scroll to earlier flights">&lsaquo; Earlier</button>
+            <button type="button" id="btn-chart-next" class="btn btn-sm" data-action="chart-next" ${series.hasLater ? '' : 'disabled'} title="Scroll to later flights">Later &rsaquo;</button>
+            <button type="button" id="btn-chart-latest" class="btn btn-sm btn-ghost" data-action="chart-latest" title="Jump to most recent flight">Latest</button>
+          </div>
+        </div>
+        ${renderAirtimeChartSvg(series)}
       </div>
 
       <div>
-        <h3 class="chart-title">Season Breakdown</h3>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:8px;">
+          <h3 class="chart-title">Season Breakdown</h3>
+          <span class="hint">Click a season to view it in the chart</span>
+        </div>
         <div class="table-wrap">
           <table class="table table-compact">
             <thead><tr><th>Season</th><th>Flights</th><th>Airtime</th><th>XC Distance</th></tr></thead>
@@ -507,7 +624,7 @@ export function renderDetailDrawer(glider, metrics, allGliders, activeTab) {
                   ? metrics.bySeason
                       .map(
                         (s) => `
-                    <tr>
+                    <tr class="table-row-clickable" data-action="chart-jump-season" data-anchor="${esc(s.lastDate || `${s.season}-09-15T12:00:00Z`)}" title="Jump airtime chart to XContest ${s.season}">
                       <td><strong>XContest ${s.season}</strong></td>
                       <td class="num">${s.flights}</td>
                       <td class="mono">${s.hours.toFixed(1)} h</td>
@@ -527,6 +644,50 @@ export function renderDetailDrawer(glider, metrics, allGliders, activeTab) {
           ? `<div class="breakdown-item"><div class="label" style="margin-bottom:3px;">Wing Notes</div><div style="font-size:13px;color:var(--ink-secondary);">${esc(glider.notes)}</div></div>`
           : ''
       }
+    `;
+  } else if (activeTab === 'locations') {
+    const sites = metrics.sites || [];
+    const mappedCount = metrics.mappedSitesCount || 0;
+    bodyHtml = `
+      ${
+        mappedCount > 0
+          ? `<div id="wing-site-map" class="smap-wrap" aria-label="Launch sites map"></div>
+             <div class="hint">Drag to pan, scroll or use + / &minus; to zoom, or click any launch below to focus it on the map. Marker size scales with hours flown.</div>`
+          : `<div class="sync-status-msg is-warn">
+              No GPS coordinates stored on this wing's flights yet. Re-sync your XContest season with the updated bookmarklet (or re-import your XContest JSON / CSV / .igc files) to populate launch coordinates automatically.
+            </div>`
+      }
+
+      <div class="table-wrap">
+        <table class="table table-compact">
+          <thead><tr><th>Launch Site</th><th>Flights</th><th>Airtime</th><th>Best XC</th><th>Last Flown</th></tr></thead>
+          <tbody>
+            ${
+              sites.length > 0
+                ? sites
+                    .map((s) => {
+                      const hasCoord = s.lat != null && s.lon != null;
+                      return `
+                        <tr class="${hasCoord ? 'table-row-clickable' : ''} ${selectedSiteKey === s.key ? 'is-selected-row' : ''}" ${hasCoord ? `data-action="focus-map-site" data-site-key="${esc(s.key)}"` : ''}>
+                          <td>
+                            <div style="font-weight:600;color:var(--ink);">
+                              ${esc(s.name)}
+                              ${s.country ? `<span class="class-tag" style="margin-left:5px;">${esc(s.country)}</span>` : ''}
+                            </div>
+                            ${hasCoord ? `<div class="hint mono" style="font-size:11px;">${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}</div>` : '<div class="hint">No GPS coords</div>'}
+                          </td>
+                          <td class="num">${s.flights}</td>
+                          <td class="mono">${s.hours.toFixed(1)} h</td>
+                          <td class="num">${s.maxDistanceKm > 0 ? `${s.maxDistanceKm.toFixed(1)} km` : '—'}</td>
+                          <td class="mono">${fmtDate(s.lastFlightDate)}</td>
+                        </tr>`;
+                    })
+                    .join('')
+                : `<tr><td colspan="5" class="hint">No launch sites logged yet.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
     `;
   } else if (activeTab === 'maintenance') {
     bodyHtml = `
@@ -603,14 +764,21 @@ export function renderDetailDrawer(glider, metrics, allGliders, activeTab) {
     <div class="overlay is-drawer" data-action="close-overlay">
       <aside class="drawer" role="dialog" aria-modal="true" data-stop-propagation="true">
         <div class="modal-header">
-          <div>
-            <h2 class="modal-title">${esc(glider.manufacturer)} ${esc(glider.model)} ${glider.faiClass ? `<span class="class-tag" style="margin-left:6px;">${esc(glider.faiClass)}</span>` : ''}</h2>
-            <p class="modal-sub">${esc([glider.nickname, glider.size, glider.serialNumber ? `S/N ${glider.serialNumber}` : null].filter(Boolean).join(' · '))}</p>
+          <div class="drawer-header-id">
+            ${renderWingEmblemHtml(glider, 'card')}
+            <div style="min-width:0;">
+              <h2 class="modal-title">
+                ${esc(glider.manufacturer)} ${esc(glider.model)}
+                ${glider.faiClass ? `<span class="class-tag">${esc(glider.faiClass)}</span>` : ''}
+                ${statusBadgeHtml(glider, metrics)}
+              </h2>
+              <p class="modal-sub">${esc([glider.nickname, glider.size, glider.serialNumber ? `S/N ${glider.serialNumber}` : null].filter(Boolean).join(' · '))}</p>
+            </div>
           </div>
           <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
         </div>
 
-        <div style="padding:10px 22px;border-bottom:1px solid var(--border);background:var(--surface-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div class="drawer-bar">
           <div class="tabs">
             ${tabs.map((tb) => `<button type="button" class="tab ${activeTab === tb.id ? 'is-active' : ''}" data-action="set-detail-tab" data-tab="${tb.id}">${esc(tb.label)}</button>`).join('')}
           </div>
@@ -633,7 +801,9 @@ export function renderDetailDrawer(glider, metrics, allGliders, activeTab) {
 
 export function renderQuickLogModal(gliders) {
   const today = new Date().toISOString().slice(0, 10);
-  const activeGliders = gliders.filter((g) => g.status !== GLIDER_STATUS.RETIRED);
+  const activeGliders = gliders.filter(
+    (g) => g.status !== GLIDER_STATUS.RETIRED && g.status !== GLIDER_STATUS.SOLD
+  );
   const options = activeGliders.length > 0 ? activeGliders : gliders;
 
   return `
@@ -709,6 +879,7 @@ export function renderGliderFormModal(glider = null) {
     faiClass: 'EN-B',
     serialNumber: '',
     purchaseDate: new Date().toISOString().slice(0, 10),
+    retiredDate: '',
     status: GLIDER_STATUS.ACTIVE,
     initialHours: 0,
     kitingHours: 0,
@@ -718,6 +889,7 @@ export function renderGliderFormModal(glider = null) {
     inspectionIntervalMonths: 24,
     notes: '',
   };
+  const spec = lookupManufacturerSpec(g.manufacturer, g.model, g.faiClass);
 
   return `
     <div class="overlay" data-action="close-overlay">
@@ -730,16 +902,16 @@ export function renderGliderFormModal(glider = null) {
           <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
         </div>
 
-        <form id="glider-form" data-form="glider" data-glider-id="${esc(g.id || '')}">
+        <form id="glider-form" data-form="glider" data-glider-id="${esc(g.id || '')}" data-is-edit="${isEdit ? '1' : '0'}">
           <div class="modal-body">
             <div class="form-grid">
               <div class="field">
                 <label class="label" for="f-mfr">Manufacturer *</label>
-                <input class="input" id="f-mfr" name="manufacturer" required placeholder="e.g. OZONE, ADVANCE" value="${esc(g.manufacturer)}" />
+                <input class="input" id="f-mfr" name="manufacturer" required placeholder="e.g. AirDesign, OZONE, ADVANCE" value="${esc(g.manufacturer)}" />
               </div>
               <div class="field">
                 <label class="label" for="f-model">Model *</label>
-                <input class="input" id="f-model" name="model" required placeholder="e.g. Photon, PI 3" value="${esc(g.model)}" />
+                <input class="input" id="f-model" name="model" required placeholder="e.g. Volt 5, Photon, Arak Air" value="${esc(g.model)}" />
               </div>
               <div class="field">
                 <label class="label" for="f-class">EN / FAI Class</label>
@@ -753,10 +925,19 @@ export function renderGliderFormModal(glider = null) {
                 <label class="label" for="f-status">Status</label>
                 <select class="input" id="f-status" name="status">
                   <option value="active" ${g.status === 'active' ? 'selected' : ''}>Active (Primary)</option>
-                  <option value="backup" ${g.status === 'backup' ? 'selected' : ''}>Backup</option>
+                  <option value="backup" ${g.status === 'backup' ? 'selected' : ''}>Backup / Hike &amp; Fly</option>
+                  <option value="sold" ${g.status === 'sold' ? 'selected' : ''}>Sold</option>
+                  <option value="retired" ${g.status === 'retired' ? 'selected' : ''}>Retired (Unairworthy / Kiting)</option>
                   <option value="demo" ${g.status === 'demo' ? 'selected' : ''}>Demo / Borrowed</option>
-                  <option value="retired" ${g.status === 'retired' ? 'selected' : ''}>Retired / Sold</option>
                 </select>
+              </div>
+              <div class="field is-full">
+                <div id="spec-suggestion-box" class="spec-banner">
+                  <span id="spec-suggestion-text">
+                    <strong>${esc(spec.matched ? `${spec.brandName} recommendation` : 'Baseline recommendation')}</strong> (${esc(spec.source)}): ${spec.trimHours}h / ${spec.trimMonths}mo trim &middot; ${spec.checkHours}h / ${spec.checkMonths}mo full check
+                  </span>
+                  <button type="button" id="btn-apply-spec" class="btn btn-sm" data-action="apply-mfr-spec">Apply Spec</button>
+                </div>
               </div>
               <div class="field">
                 <label class="label" for="f-nickname">Nickname</label>
@@ -764,7 +945,7 @@ export function renderGliderFormModal(glider = null) {
               </div>
               <div class="field">
                 <label class="label" for="f-size">Size</label>
-                <input class="input" id="f-size" name="size" placeholder="e.g. ML (85-105 kg)" value="${esc(g.size)}" />
+                <input class="input" id="f-size" name="size" placeholder="e.g. SM (72-92 kg)" value="${esc(g.size)}" />
               </div>
               <div class="field">
                 <label class="label" for="f-serial">Serial Number</label>
@@ -798,9 +979,13 @@ export function renderGliderFormModal(glider = null) {
                 <label class="label" for="f-check-m">Full Check (Months)</label>
                 <input class="input" id="f-check-m" name="inspectionIntervalMonths" type="number" step="1" min="0" value="${Number(g.inspectionIntervalMonths) || 24}" />
               </div>
-              <div class="field is-full">
-                <label class="label" for="f-xcname">Exact XContest Model Match (optional)</label>
-                <input class="input" id="f-xcname" name="xcontestModelName" placeholder="Leave blank to match Manufacturer + Model" value="${esc(g.xcontestModelName || '')}" />
+              <div class="field">
+                <label class="label" for="f-retired">Sold / Retired Date (optional)</label>
+                <input class="input" id="f-retired" name="retiredDate" type="date" value="${esc(g.retiredDate || '')}" />
+              </div>
+              <div class="field">
+                <label class="label" for="f-xcname">Exact XContest Match (optional)</label>
+                <input class="input" id="f-xcname" name="xcontestModelName" placeholder="Leave blank for auto-match" value="${esc(g.xcontestModelName || '')}" />
               </div>
               <div class="field is-full">
                 <label class="label" for="f-notes">Notes</label>
@@ -963,7 +1148,7 @@ export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid = false
                   </div>
                 </div>
 
-                <div class="hint" style="margin-top:10px;">
+                <div class="hint">
                   Need to remove your server copy? Deleting your Cloud Sync account removes your login and cloud snapshot permanently while leaving your local browser data intact.
                 </div>
 
@@ -1023,7 +1208,7 @@ export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid = false
 
                   ${
                     mode === 'register'
-                      ? `<p class="hint" style="margin:6px 0 0;">Save your password in a password manager — there is no automated email reset yet. You can also export a JSON backup anytime.</p>`
+                      ? `<p class="hint" style="margin:2px 0 0;">Save your password in a password manager — there is no automated email reset yet. You can also export a JSON backup anytime.</p>`
                       : ''
                   }
 

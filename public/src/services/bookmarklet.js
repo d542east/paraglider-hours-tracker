@@ -49,19 +49,25 @@ export function encodeBookmarkletPayload({ pilot = '', season = null, flights = 
     v: 1,
     p: String(pilot || ''),
     s: season ? Number(season) : null,
-    f: (flights || []).map((fl) => [
-      fl.id || '',
-      fl.date || '',
-      fl.gliderName || 'Unknown Glider',
-      fl.faiClass || '',
-      Math.max(0, Math.round(Number(fl.durationSec) || 0)),
-      Math.round((Number(fl.distanceKm) || 0) * 100) / 100,
-      Math.round((Number(fl.points) || 0) * 100) / 100,
-      fl.routeType || 'Free flight',
-      fl.takeoff || 'Unknown Launch',
-      fl.country || '',
-      fl.url || '',
-    ]),
+    f: (flights || []).map((fl) => {
+      const row = [
+        fl.id || '',
+        fl.date || '',
+        fl.gliderName || 'Unknown Glider',
+        fl.faiClass || '',
+        Math.max(0, Math.round(Number(fl.durationSec) || 0)),
+        Math.round((Number(fl.distanceKm) || 0) * 100) / 100,
+        Math.round((Number(fl.points) || 0) * 100) / 100,
+        fl.routeType || 'Free flight',
+        fl.takeoff || 'Unknown Launch',
+        fl.country || '',
+        fl.url || '',
+      ];
+      if (Number.isFinite(Number(fl.lat)) && Number.isFinite(Number(fl.lon))) {
+        row.push(Math.round(Number(fl.lat) * 10000) / 10000, Math.round(Number(fl.lon) * 10000) / 10000);
+      }
+      return row;
+    }),
   };
   const bytes = new TextEncoder().encode(JSON.stringify(compact));
   return `${HASH_PREFIX}${bytesToBase64Url(bytes)}`;
@@ -98,6 +104,13 @@ export function decodeBookmarkletHash(hashString) {
           : `https://www.xcontest.org${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`
         : null;
       const durationSec = Math.max(0, Math.round(Number(row[4]) || 0));
+      const hasCoords =
+        row.length >= 13 &&
+        row[11] != null &&
+        row[12] != null &&
+        Number.isFinite(Number(row[11])) &&
+        Number.isFinite(Number(row[12])) &&
+        (Number(row[11]) !== 0 || Number(row[12]) !== 0);
       return {
         id: String(row[0] || `xcbm-${date.slice(0, 16)}-${idx}`),
         date,
@@ -111,6 +124,8 @@ export function decodeBookmarkletHash(hashString) {
         routeType: String(row[7] || 'Free flight'),
         takeoff: String(row[8] || 'Unknown Launch'),
         country: String(row[9] || ''),
+        lat: hasCoords ? Number(row[11]) : null,
+        lon: hasCoords ? Number(row[12]) : null,
         url: fullUrl,
         source: 'xcontest_bookmarklet',
       };
@@ -282,7 +297,13 @@ export function buildBookmarkletSource(dashboardUrl) {
           var rt=routeType((rec.league&&rec.league.route&&rec.league.route.type)||'');
           var tk=clean((rec.takeoff&&rec.takeoff.name)||(rec.site&&rec.site.name)||'Unknown Launch');
           var cc=clean((rec.takeoff&&rec.takeoff.countryIso)||'').toUpperCase();
-          flights.push([id,start,gName,fai,dur,dist,pts,rt,tk,cc,relPath]);
+          var rLat=rec.pointStart&&rec.pointStart.latitude;
+          var rLon=rec.pointStart&&rec.pointStart.longitude;
+          var row=[id,start,gName,fai,dur,dist,pts,rt,tk,cc,relPath];
+          if(typeof rLat==='number'&&typeof rLon==='number'&&(rLat||rLon)){
+            row.push(Math.round(rLat*10000)/10000,Math.round(rLon*10000)/10000);
+          }
+          flights.push(row);
         });
         if(!flights.length){
           jMsg.textContent='No flights found in this season on XContest.';
@@ -368,6 +389,7 @@ export function buildBookmarkletSource(dashboardUrl) {
       ||tds.find(function(c){return /\\blaunch\\b/i.test(c.className||'')||c.querySelector('a.lau, a[href*="flights-search"]');});
     var country='';
     var takeoff='Unknown Launch';
+    var ptLat=null,ptLon=null;
     if(lTd){
       var cic=lTd.querySelector('.cic');
       if(cic&&/^[A-Z]{2}$/i.test(clean(cic.textContent)))country=clean(cic.textContent).toUpperCase();
@@ -375,6 +397,12 @@ export function buildBookmarkletSource(dashboardUrl) {
       var fa=flag?(flag.getAttribute('title')||flag.getAttribute('alt')||''):'';
       if(!country&&/^[A-Z]{2}$/i.test(fa))country=fa.toUpperCase();
       var lauA=lTd.querySelector('a.lau, a[href*="flights-search"]');
+      var lauHref=lauA?(lauA.getAttribute('href')||''):'';
+      var pmCoord=/filter\\[point\\]=(-?\\d+(?:\\.\\d+)?)(?:%20|\\+|\\s)(-?\\d+(?:\\.\\d+)?)/i.exec(lauHref);
+      if(pmCoord){
+        ptLon=Math.round(parseFloat(pmCoord[1])*10000)/10000;
+        ptLat=Math.round(parseFloat(pmCoord[2])*10000)/10000;
+      }
       var lauTitle=lauA?clean(lauA.getAttribute('title')):'';
       var fullLau=(lauTitle&&!/^[A-Z]{2}$/i.test(lauTitle))?lauTitle:(lauA?clean(lauA.textContent):'');
       var lt=fullLau||clean(lTd.textContent).replace(/^[A-Z]{2}\\s+/,'');
@@ -418,7 +446,9 @@ export function buildBookmarkletSource(dashboardUrl) {
     var id=relPath?('xc:'+relPath):('xcbm:'+dateIso+':'+idx);
     if(seen[id])return;
     seen[id]=1;
-    flights.push([id,dateIso,gliderName,faiClass,dur,Math.round(dist*100)/100,Math.round(pts*100)/100,routeType(rowHtml),takeoff,country,relPath]);
+    var row=[id,dateIso,gliderName,faiClass,dur,Math.round(dist*100)/100,Math.round(pts*100)/100,routeType(rowHtml),takeoff,country,relPath];
+    if(ptLat!==null&&ptLon!==null&&(ptLat||ptLon))row.push(ptLat,ptLon);
+    flights.push(row);
   });
 
   if(!flights.length){

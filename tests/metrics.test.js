@@ -108,3 +108,69 @@ test('retired wings suppress active maintenance alerts and fleet summary counts 
   assert.equal(summary.overdueCount, 0);
   assert.equal(summary.totalHours, 90);
 });
+
+test('sold wings suppress alerts and buildAirtimeSeries auto-anchors to latest flight with Month/Week/Day granularity', async () => {
+  const { buildAirtimeSeries, shiftAirtimeAnchor, computeSiteBreakdown } = await import(
+    '../public/src/core/metrics.js'
+  );
+  const { lookupManufacturerSpec } = await import('../public/src/core/manufacturerCatalog.js');
+  const { getGliderEmblem } = await import('../public/src/core/brandLogos.js');
+
+  const soldWing = {
+    id: 'g-sold',
+    manufacturer: 'SKYWALK',
+    model: 'Arak Air',
+    faiClass: 'EN-B',
+    status: GLIDER_STATUS.SOLD,
+    purchaseDate: '2023-03-01',
+    retiredDate: '2025-01-15',
+  };
+  const flights = [
+    { id: 'f1', date: '2023-09-10T18:00:00Z', durationSec: 7200, distanceKm: 40, takeoff: 'Raptor Ridge', country: 'US', lat: 47.6676, lon: -120.5612 },
+    { id: 'f2', date: '2024-06-15T18:00:00Z', durationSec: 10800, distanceKm: 95, takeoff: 'Chelan Butte', country: 'US', lat: 47.8074, lon: -120.0253 },
+    { id: 'f3', date: '2024-09-07T18:00:00Z', durationSec: 5400, distanceKm: 32, takeoff: 'Raptor Ridge', country: 'US', lat: 47.6678, lon: -120.5610 },
+  ];
+
+  const m = computeGliderMetrics(soldWing, flights, [], NOW);
+  assert.equal(m.overallAlert, ALERT_LEVEL.NONE);
+  assert.equal(m.mappedSitesCount, 2);
+  assert.equal(m.sites[0].name, 'Raptor Ridge');
+
+  // Auto-anchors to Sep 2024 instead of empty 2026
+  const monthSeries = buildAirtimeSeries(flights, { granularity: 'month', now: NOW });
+  assert.equal(monthSeries.buckets.length, 12);
+  assert.equal(monthSeries.totalFlightsInWindow, 2);
+  assert.equal(monthSeries.hasEarlier, true);
+
+  // Scroll earlier to reach Sep 2023 flight
+  const earlierAnchor = shiftAirtimeAnchor(monthSeries.anchorIso, 'month', -2);
+  const earlierSeries = buildAirtimeSeries(flights, { granularity: 'month', anchorDate: earlierAnchor, now: NOW });
+  assert.ok(earlierSeries.buckets.some((b) => b.key === '2023-09' && b.hours === 2));
+
+  // Week and Day granularities
+  const weekSeries = buildAirtimeSeries(flights, { granularity: 'week', now: NOW });
+  assert.equal(weekSeries.buckets.length, 12);
+  assert.ok(weekSeries.totalHoursInWindow >= 1.5);
+
+  const daySeries = buildAirtimeSeries(flights, { granularity: 'day', now: NOW });
+  assert.equal(daySeries.buckets.length, 30);
+  assert.ok(daySeries.buckets.some((b) => b.key === '2024-09-07' && b.hours === 1.5));
+
+  // Manufacturer catalog matches published recommendations
+  const voltSpec = lookupManufacturerSpec('AirDesign', 'Volt 5', 'EN-C');
+  assert.equal(voltSpec.matched, true);
+  assert.equal(voltSpec.brandKey, 'airdesign');
+  assert.equal(voltSpec.trimHours, 40);
+
+  const piSpec = lookupManufacturerSpec('ADVANCE', 'PI 3', 'EN-B');
+  assert.equal(piSpec.matched, true);
+  assert.equal(piSpec.checkHours, 100);
+
+  // Brand & model SVG emblems
+  const voltEmblem = getGliderEmblem('AirDesign', 'Volt 5');
+  assert.ok(voltEmblem.brandSvg.includes('AIRDESIGN'));
+  assert.ok(voltEmblem.modelBadgeSvg && voltEmblem.modelBadgeLabel === 'VOLT');
+
+  const siteSummary = computeSiteBreakdown(flights);
+  assert.equal(siteSummary.mappedCount, 2);
+});

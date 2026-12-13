@@ -141,7 +141,7 @@ test('parseXContestJson and parseCsvFlights match real XContest My Flights expor
         },
         takeoff: { id: 5850, name: 'Raptor Ridge', countryIso: 'US' },
         glider: { nameCompact: 'SKYWALK Arak Air', classFAI: 3, subclass: 'B' },
-        pointStart: { time: '2023-09-30T00:28:33Z' },
+        pointStart: { time: '2023-09-30T00:28:33Z', latitude: 47.667622, longitude: -120.561205 },
         pointEnd: { time: '2023-09-30T00:44:10Z' },
         stats: { duration: 'PT00H15M37S' },
       },
@@ -149,8 +149,8 @@ test('parseXContestJson and parseCsvFlights match real XContest My Flights expor
   });
 
   const realCsv = [
-    'id,timeClaim,league_flight_link,league_route_type,league_route_distance,league_route_duration,league_route_points,takeoff_id,takeoff_name,takeoff_countryIso,glider_nameCompact,glider_subclass,pointStart_time,pointEnd_time,stats_duration',
-    '4232535,2023-09-30T20:44:19Z,https://www.xcontest.org/2023/world/en/flights/detail:d542east/30.09.2023/00:28,FREE_FLIGHT,2.953,0:15:22,2.95,5850,"Raptor Ridge",US,"SKYWALK Arak Air",B,2023-09-30T00:28:33Z,2023-09-30T00:44:10Z,0:15:37',
+    'id,timeClaim,league_flight_link,league_route_type,league_route_distance,league_route_duration,league_route_points,takeoff_id,takeoff_name,takeoff_countryIso,glider_nameCompact,glider_subclass,pointStart_time,pointStart_longitude,pointStart_latitude,pointEnd_time,stats_duration',
+    '4232535,2023-09-30T20:44:19Z,https://www.xcontest.org/2023/world/en/flights/detail:d542east/30.09.2023/00:28,FREE_FLIGHT,2.953,0:15:22,2.95,5850,"Raptor Ridge",US,"SKYWALK Arak Air",B,2023-09-30T00:28:33Z,-120.561205,47.667622,2023-09-30T00:44:10Z,0:15:37',
   ].join('\n');
 
   const j = parseXContestJson(realJson).flights[0];
@@ -160,10 +160,14 @@ test('parseXContestJson and parseCsvFlights match real XContest My Flights expor
   assert.equal(j.faiClass, 'EN-B');
   assert.equal(j.durationSec, 15 * 60 + 37);
   assert.equal(j.takeoff, 'Raptor Ridge');
+  assert.equal(j.lat, 47.66762);
+  assert.equal(j.lon, -120.5612);
   assert.equal(j.id, c.id);
   assert.equal(c.gliderName, 'SKYWALK Arak Air');
   assert.equal(c.faiClass, 'EN-B');
   assert.equal(c.durationSec, 15 * 60 + 37);
   assert.equal(c.takeoff, 'Raptor Ridge');
+  assert.equal(c.lat, 47.66762);
+  assert.equal(c.lon, -120.5612);
   assert.equal(c.date, j.date);
 });

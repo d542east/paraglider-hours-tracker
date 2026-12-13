@@ -169,6 +169,10 @@ export function parseXContestJson(jsonText) {
       const points =
         Number(rec.league?.route?.points ?? rec.route?.points ?? rec.points ?? rec.score ?? 0) || 0;
       const flightUrl = rec.league?.flight?.link || rec.url || rec.detailUrl || null;
+      const rawLat = rec.pointStart?.latitude ?? rec.takeoff?.latitude ?? rec.lat;
+      const rawLon = rec.pointStart?.longitude ?? rec.takeoff?.longitude ?? rec.lon;
+      const lat = Number.isFinite(Number(rawLat)) && Number(rawLat) !== 0 ? Math.round(Number(rawLat) * 100000) / 100000 : null;
+      const lon = Number.isFinite(Number(rawLon)) && Number(rawLon) !== 0 ? Math.round(Number(rawLon) * 100000) / 100000 : null;
 
       return {
         id: canonicalFlightId(
@@ -188,12 +192,29 @@ export function parseXContestJson(jsonText) {
         routeType: normalizeRouteType(rec.league?.route?.type || rec.route?.type || rec.routeType || 'Free flight'),
         takeoff,
         country: rec.takeoff?.countryIso || rec.country || '',
+        lat,
+        lon,
         url: flightUrl,
         source: 'xcontest_json',
       };
     });
 
   return { kind: 'flights', flights };
+}
+
+function parseIgcCoordsFromBRecord(line) {
+  // Standard IGC B-record: B HHMMSS DDMMmmmN DDDMMmmmE ...
+  const m = /^B\d{6}(\d{2})(\d{2})(\d{3})([NS])(\d{3})(\d{2})(\d{3})([EW])/i.exec(line);
+  if (!m) return null;
+  let lat = Number(m[1]) + (Number(m[2]) + Number(m[3]) / 1000) / 60;
+  if (m[4].toUpperCase() === 'S') lat = -lat;
+  let lon = Number(m[5]) + (Number(m[6]) + Number(m[7]) / 1000) / 60;
+  if (m[8].toUpperCase() === 'W') lon = -lon;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) return null;
+  return {
+    lat: Math.round(lat * 100000) / 100000,
+    lon: Math.round(lon * 100000) / 100000,
+  };
 }
 
 export function parseIgcFile(igcText, fileName = 'flight.igc') {
@@ -203,6 +224,7 @@ export function parseIgcFile(igcText, fileName = 'flight.igc') {
   let takeoff = '';
   let firstB = null;
   let lastB = null;
+  let firstCoords = null;
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -243,6 +265,9 @@ export function parseIgcFile(igcText, fileName = 'flight.igc') {
         if (firstB === null) firstB = sec;
         lastB = sec;
       }
+      if (!firstCoords && line.length >= 24) {
+        firstCoords = parseIgcCoordsFromBRecord(line);
+      }
     }
   }
 
@@ -279,6 +304,8 @@ export function parseIgcFile(igcText, fileName = 'flight.igc') {
     routeType: 'IGC Track',
     takeoff: takeoff || fileName.replace(/\.igc$/i, ''),
     country: '',
+    lat: firstCoords ? firstCoords.lat : null,
+    lon: firstCoords ? firstCoords.lon : null,
     url: null,
     source: 'igc_upload',
   };
@@ -336,6 +363,8 @@ export function parseCsvFlights(csvText) {
   const classCol = findCol(['glider_subclass', 'fai_class', 'glider_class', 'class'], ['subclass', 'class', 'fai']);
   const linkCol = findExact(['league_flight_link', 'url', 'detail_url']);
   const idCol = findExact(['id', 'flight_id']);
+  const latCol = findCol(['pointstart_latitude', 'takeoff_latitude', 'latitude', 'lat']);
+  const lonCol = findCol(['pointstart_longitude', 'takeoff_longitude', 'longitude', 'lon']);
 
   if (dateCol === -1 || gliderCol === -1) {
     throw new Error('CSV must include "date" (or "pointStart_time") and "glider" (or "glider_nameCompact") columns.');
@@ -360,6 +389,9 @@ export function parseCsvFlights(csvText) {
       idCol !== -1 && cols[idCol]
         ? `xccsv-${cols[idCol]}`
         : `csv-${date.slice(0, 16)}-${gliderName.toLowerCase().replace(/\s+/g, '_')}-${durationSec}-${i}`;
+    const rawLat = latCol !== -1 && cols[latCol] !== '' ? Number(cols[latCol]) : NaN;
+    const rawLon = lonCol !== -1 && cols[lonCol] !== '' ? Number(cols[lonCol]) : NaN;
+    const hasCoords = Number.isFinite(rawLat) && Number.isFinite(rawLon) && (rawLat !== 0 || rawLon !== 0);
 
     flights.push({
       id: canonicalFlightId(flightUrl, fallbackId),
@@ -374,6 +406,8 @@ export function parseCsvFlights(csvText) {
       routeType: routeCol !== -1 && cols[routeCol] ? normalizeRouteType(cols[routeCol]) : 'CSV Import',
       takeoff: takeoffCol !== -1 && cols[takeoffCol] ? cols[takeoffCol] : 'Unknown Launch',
       country: countryCol !== -1 && cols[countryCol] ? cols[countryCol] : '',
+      lat: hasCoords ? Math.round(rawLat * 100000) / 100000 : null,
+      lon: hasCoords ? Math.round(rawLon * 100000) / 100000 : null,
       url: flightUrl,
       source: 'csv_import',
     });
@@ -439,6 +473,16 @@ export function mergeFlightsDeduplicated(existingFlights, incomingFlights) {
         inc.takeoff !== 'Unknown Launch'
       ) {
         existing.takeoff = inc.takeoff;
+        changed = true;
+      }
+      if (
+        (existing.lat == null || existing.lon == null) &&
+        Number.isFinite(Number(inc.lat)) &&
+        Number.isFinite(Number(inc.lon)) &&
+        (Number(inc.lat) !== 0 || Number(inc.lon) !== 0)
+      ) {
+        existing.lat = Number(inc.lat);
+        existing.lon = Number(inc.lon);
         changed = true;
       }
 
