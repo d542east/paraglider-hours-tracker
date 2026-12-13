@@ -1235,6 +1235,30 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+// CSP-safe fallback handler for remote manufacturer logos (no inline onerror)
+rootEl.addEventListener(
+  'error',
+  (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.classList.contains('brand-logo-img')) return;
+    const fallbackSrc = img.dataset.fallbackSrc;
+    if (fallbackSrc && img.dataset.triedFallback !== '1') {
+      img.dataset.triedFallback = '1';
+      img.src = fallbackSrc;
+      return;
+    }
+    img.hidden = true;
+    const wrap = img.parentElement;
+    if (wrap) {
+      wrap.classList.remove('is-logo-plate');
+      wrap.classList.add('is-logo-fallback');
+      const fb = wrap.querySelector('.brand-logo-fallback');
+      if (fb) fb.hidden = false;
+    }
+  },
+  true
+);
+
 async function handleFiles(files) {
   const incoming = [];
   const errors = [];

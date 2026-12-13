@@ -166,10 +166,12 @@ test('sold wings suppress alerts and buildAirtimeSeries auto-anchors to latest f
   assert.equal(piSpec.matched, true);
   assert.equal(piSpec.checkHours, 100);
 
-  // Brand & model SVG emblems
+  // Official manufacturer logos + monogram fallback
   const voltEmblem = getGliderEmblem('AirDesign', 'Volt 5');
-  assert.ok(voltEmblem.brandSvg.includes('AIRDESIGN'));
-  assert.ok(voltEmblem.modelBadgeSvg && voltEmblem.modelBadgeLabel === 'VOLT');
+  assert.equal(voltEmblem.brandName, 'AirDesign');
+  assert.ok(voltEmblem.logoUrl && voltEmblem.logoUrl.includes('ad-gliders.com'));
+  assert.ok(voltEmblem.fallbackUrl && voltEmblem.fallbackUrl.includes('xcontest.app'));
+  assert.ok(voltEmblem.fallbackSvg.includes('<svg'));
 
   const siteSummary = computeSiteBreakdown(flights);
   assert.equal(siteSummary.mappedCount, 2);

@@ -65,17 +65,26 @@ function statusLabel(status) {
 
 function renderWingEmblemHtml(glider, size = 'card') {
   const emblem = getGliderEmblem(glider.manufacturer, glider.model);
-  if (size === 'table') {
-    return `<span class="table-emblem" title="${esc(emblem.brandName)}">${emblem.brandSvg}</span>`;
+  const baseClass = size === 'table' ? 'table-emblem' : 'wing-emblem';
+  if (emblem.logoUrl) {
+    return `
+      <span class="${baseClass} is-logo-plate" title="${esc(emblem.brandName)}">
+        <img
+          class="brand-logo-img"
+          src="${esc(emblem.logoUrl)}"
+          ${emblem.fallbackUrl ? `data-fallback-src="${esc(emblem.fallbackUrl)}"` : ''}
+          alt="${esc(emblem.brandName)} logo"
+          loading="lazy"
+          decoding="async"
+          referrerpolicy="no-referrer"
+        />
+        <span class="brand-logo-fallback" hidden>${emblem.fallbackSvg}</span>
+      </span>
+    `;
   }
   return `
-    <span class="wing-emblem" title="${esc(`${emblem.brandName}${emblem.modelBadgeLabel ? ` · ${emblem.modelBadgeLabel}` : ''}`)}">
-      ${emblem.brandSvg}
-      ${
-        emblem.modelBadgeSvg
-          ? `<span class="wing-model-chip" title="${esc(emblem.modelBadgeLabel)}">${emblem.modelBadgeSvg}</span>`
-          : ''
-      }
+    <span class="${baseClass}" title="${esc(emblem.brandName)}">
+      ${emblem.fallbackSvg}
     </span>
   `;
 }
