@@ -1,27 +1,20 @@
 /**
- * Cloudflare Worker — Static Asset Host for Paraglider Hours Tracker.
- *
- * Serves the static dashboard from ./public via env.ASSETS and exposes
- * GET /api/health for uptime checks. All flight syncing runs privately
- * inside the pilot's browser via the XContest Bookmarklet or file import.
+ * Cloudflare Worker — Static Asset Host + Cloudflare D1 Cloud Sync API
+ * for Paraglider Hours Tracker (Web Dashboard + Android Companion App).
  */
+
+import { corsHeaders, handleCloudApiRequest } from './cloudSync.js';
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (url.pathname === '/api/health') {
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          service: 'paraglider-hours-tracker',
-          mode: 'static-bookmarklet',
-        }),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        }
-      );
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders() });
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      return handleCloudApiRequest(request, env);
     }
 
     if (env && env.ASSETS) {

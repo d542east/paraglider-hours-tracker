@@ -75,7 +75,15 @@ function meterHtml(label, schedule) {
   `;
 }
 
-export function renderTopbar() {
+export function renderTopbar(cloudSession, cloudUi) {
+  const signedIn = Boolean(cloudSession?.token && cloudSession?.email);
+  const dotClass = cloudUi?.syncing ? 'is-syncing' : signedIn ? 'is-online' : 'is-offline';
+  const cloudLabel = cloudUi?.syncing
+    ? 'Syncing...'
+    : signedIn
+    ? cloudSession.email.split('@')[0]
+    : 'Cloud Sync';
+
   return `
     <header class="topbar">
       <div class="topbar-inner">
@@ -88,10 +96,14 @@ export function renderTopbar() {
           </span>
           <div>
             <h1 class="brand-title">Paraglider Hours Tracker</h1>
-            <div class="brand-sub">Wing wear, line trim &amp; 2-year check logbook synced with XContest</div>
+            <div class="brand-sub">Wing wear, line trim &amp; 2-year check logbook</div>
           </div>
         </div>
         <div class="topbar-actions">
+          <button type="button" id="btn-cloud-sync" class="btn cloud-btn" data-action="open-cloud" title="${signedIn ? esc(`Cloud Sync signed in as ${cloudSession.email}`) : 'Sync between Android app and Web Dashboard'}">
+            <span class="cloud-dot ${dotClass}" aria-hidden="true"></span>
+            ${esc(cloudLabel)}
+          </button>
           <button type="button" id="btn-quick-log" class="btn" data-action="open-quick-log">
             <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
             Quick Log
@@ -911,6 +923,196 @@ export function renderImportBackupModal(feedback) {
           </div>
           <button type="button" class="btn btn-primary" data-action="close-modal">Done</button>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAndroidXCTrackPanel(androidStatus, cloudSession, state, ui) {
+  const connected = Boolean(androidStatus?.connected);
+  const lastScan = androidStatus?.lastScanAt
+    ? new Date(androidStatus.lastScanAt).toLocaleString()
+    : null;
+  const signedIn = Boolean(cloudSession?.token && cloudSession?.email);
+
+  return `
+    <section class="sync-panel" aria-label="Android XCTrack Tracklogs sync">
+      <div class="bm-header">
+        <div class="bm-intro">
+          <div class="bm-title">
+            XCTrack Tracklogs Auto-Sync
+            <span class="bm-pill">Android App</span>
+            ${connected ? `<span class="android-folder-pill">Connected: ${esc(androidStatus.label || 'Tracklogs')}</span>` : ''}
+          </div>
+          <p class="bm-desc">
+            Reads every <code>.igc</code> flight directly from XCTrack&rsquo;s <strong>Tracklogs</strong> folder on your phone — including local flights and sled rides never uploaded to XContest.
+          </p>
+        </div>
+
+        <div class="bm-actions">
+          ${
+            connected
+              ? `
+                <button type="button" id="btn-android-scan" class="btn btn-sync" data-action="android-scan">
+                  Scan Tracklogs Now
+                </button>
+                <button type="button" class="btn" data-action="android-pick-folder">Change Folder</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="android-disconnect">Disconnect</button>
+              `
+              : `
+                <button type="button" id="btn-android-connect" class="btn btn-sync" data-action="android-pick-folder">
+                  Connect XCTrack Tracklogs Folder
+                </button>
+              `
+          }
+        </div>
+      </div>
+
+      ${
+        !connected
+          ? `
+            <ol class="bm-steps">
+              <li><span class="bm-step-num">1</span><span>Tap <strong>Connect XCTrack Tracklogs Folder</strong> above to open Android&rsquo;s folder picker.</span></li>
+              <li><span class="bm-step-num">2</span><span>Open the left drawer, select <strong>XCTrack &rarr; Tracklogs</strong>, and tap <strong>Use this folder</strong>.</span></li>
+              <li><span class="bm-step-num">3</span><span>New flights scan automatically on launch and in the background${signedIn ? ' and sync to your web portal.' : ' — sign into Cloud Sync to view them on desktop too.'}</span></li>
+            </ol>
+          `
+          : ''
+      }
+
+      ${
+        ui.syncStatus
+          ? `<div class="sync-status-msg is-${esc(ui.syncStatus.kind || 'info')}">${esc(ui.syncStatus.message)}</div>`
+          : ''
+      }
+
+      <div class="sync-meta-bar">
+        <div class="num">
+          ${lastScan ? `Last folder scan: <strong>${esc(lastScan)}</strong> &middot; ` : ''}
+          <strong>${state.flights.length}</strong> flights in logbook
+          ${connected && androidStatus.cachedFileCount ? ` (${androidStatus.cachedFileCount} .igc files indexed)` : ''}
+        </div>
+        <div>
+          ${
+            signedIn
+              ? `Cloud Sync active (<strong>${esc(cloudSession.email)}</strong>)`
+              : `<button type="button" class="link-btn" data-action="open-cloud">Sign in to Cloud Sync</button> to mirror flights to web`
+          }
+        </div>
+      </div>
+    </section>
+
+    ${
+      state.isSampleData
+        ? `<div class="sample-banner">
+            <span><strong>Demo fleet loaded.</strong> Connect your XCTrack Tracklogs folder above or sign in to Cloud Sync to load your real wings.</span>
+            <button type="button" class="btn btn-sm" data-action="clear-all">Start Empty</button>
+          </div>`
+        : ''
+    }
+  `;
+}
+
+export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid) {
+  const signedIn = Boolean(cloudSession?.token && cloudSession?.email);
+  const mode = cloudUi.authMode || 'login';
+  const lastSync = cloudSession?.lastCloudSyncAt
+    ? new Date(cloudSession.lastCloudSyncAt).toLocaleString()
+    : 'Not synced yet';
+
+  return `
+    <div class="overlay" data-action="close-overlay">
+      <div class="modal" role="dialog" aria-modal="true" data-stop-propagation="true">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">Cloud Sync Account</h2>
+            <p class="modal-sub">Sync wings, hours, and maintenance logs between your Android app and any web browser — no Google Drive required.</p>
+          </div>
+          <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
+        </div>
+
+        ${
+          signedIn
+            ? `
+              <div class="modal-body">
+                <div class="breakdown-item">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <div>
+                      <div style="font-weight:700;font-size:14px;">${esc(cloudSession.email)}</div>
+                      <div class="hint mono" style="margin-top:2px;">Server: ${esc(cloudSession.serverUrl || window.location.origin)}</div>
+                    </div>
+                    <span class="badge badge-ok">Connected</span>
+                  </div>
+                  <div class="hint" style="margin-top:8px;">
+                    Last synced: <strong>${esc(lastSync)}</strong> &middot; Revision <span class="mono">#${cloudSession.revision || 1}</span>
+                  </div>
+                </div>
+
+                ${
+                  cloudUi.feedback
+                    ? `<div class="sync-status-msg is-${cloudUi.feedback.error ? 'error' : 'ok'}">${esc(cloudUi.feedback.message)}</div>`
+                    : ''
+                }
+              </div>
+
+              <div class="modal-footer">
+                <button type="button" class="btn btn-danger btn-sm" data-action="cloud-logout">Sign Out</button>
+                <div style="display:flex;gap:8px;">
+                  <button type="button" class="btn" data-action="close-modal">Close</button>
+                  <button type="button" id="btn-cloud-sync-now" class="btn btn-primary" data-action="cloud-sync-now" ${cloudUi.syncing ? 'disabled' : ''}>
+                    ${cloudUi.syncing ? 'Syncing...' : 'Sync Now'}
+                  </button>
+                </div>
+              </div>
+            `
+            : `
+              <form data-form="cloud-auth">
+                <div class="modal-body">
+                  <div class="auth-tabs" role="tablist">
+                    <button type="button" class="auth-tab ${mode === 'login' ? 'is-active' : ''}" data-action="set-auth-mode" data-mode="login">Sign In</button>
+                    <button type="button" class="auth-tab ${mode === 'register' ? 'is-active' : ''}" data-action="set-auth-mode" data-mode="register">Create Account</button>
+                  </div>
+
+                  ${
+                    isAndroid || !cloudSession?.serverUrl
+                      ? `
+                        <div class="field">
+                          <label class="label" for="c-server">Sync Server URL (your Cloudflare Worker URL)</label>
+                          <input id="c-server" name="serverUrl" class="input mono" required placeholder="https://paraglider-hours-tracker.your-name.workers.dev" value="${esc(cloudSession?.serverUrl || '')}" />
+                        </div>
+                      `
+                      : `<input type="hidden" name="serverUrl" value="${esc(cloudSession?.serverUrl || '')}" />`
+                  }
+
+                  <div class="field">
+                    <label class="label" for="c-email">Email</label>
+                    <input id="c-email" name="email" type="email" class="input" required autocomplete="email" placeholder="pilot@example.com" />
+                  </div>
+
+                  <div class="field">
+                    <label class="label" for="c-password">Password ${mode === 'register' ? '(min 8 characters)' : ''}</label>
+                    <input id="c-password" name="password" type="password" class="input" required minlength="8" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" />
+                  </div>
+
+                  ${
+                    cloudUi.feedback
+                      ? `<div class="sync-status-msg is-${cloudUi.feedback.error ? 'error' : 'ok'}">${esc(cloudUi.feedback.message)}</div>`
+                      : ''
+                  }
+                </div>
+
+                <div class="modal-footer">
+                  <span class="hint">Powered by Cloudflare Workers + D1</span>
+                  <div style="display:flex;gap:8px;">
+                    <button type="button" class="btn" data-action="close-modal">Cancel</button>
+                    <button type="submit" id="btn-cloud-submit" class="btn btn-primary" ${cloudUi.syncing ? 'disabled' : ''}>
+                      ${cloudUi.syncing ? 'Working...' : mode === 'register' ? 'Create Account & Sync' : 'Sign In & Sync'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            `
+        }
       </div>
     </div>
   `;

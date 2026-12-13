@@ -1,5 +1,5 @@
 /**
- * Main controller for the standalone Paraglider Hours Tracker web app.
+ * Main controller for Paraglider Hours Tracker (Web Dashboard + Android Companion App).
  */
 
 import {
@@ -18,9 +18,20 @@ import {
 } from './parsers/fileImport.js';
 import { TrackerStorage } from './services/storage.js';
 import { buildBookmarkletHref, decodeBookmarkletHash } from './services/bookmarklet.js';
+import { CloudSyncClient } from './services/cloudClient.js';
+import {
+  disconnectXCTrackFolder,
+  getAndroidFolderStatus,
+  isAndroidApp,
+  pickXCTrackFolder,
+  scanXCTrackNow,
+  syncAndroidBackgroundConfig,
+} from './services/androidBridge.js';
 import { buildPrintableDossierHtml } from './ui/dossier.js';
 import {
+  renderAndroidXCTrackPanel,
   renderBookmarkletPanel,
+  renderCloudAccountModal,
   renderDetailDrawer,
   renderDiscoveryBanner,
   renderGliderFormModal,
@@ -35,11 +46,16 @@ import {
 } from './ui/render.js';
 
 const storage = new TrackerStorage();
+const cloud = new CloudSyncClient();
 const rootEl = document.getElementById('app');
+const runningOnAndroid = isAndroidApp();
 const dashboardBaseUrl = `${window.location.origin}${window.location.pathname}`;
 const bookmarkletHref = buildBookmarkletHref(dashboardBaseUrl);
 
 let state = storage.load();
+let cloudSession = cloud.loadSession();
+let androidStatus = runningOnAndroid ? getAndroidFolderStatus() : null;
+
 const ui = {
   filter: 'active',
   sort: 'attention',
@@ -49,9 +65,15 @@ const ui = {
   syncStatus: null,
   importFeedback: null,
   toast: null,
+  cloud: {
+    authMode: 'login',
+    syncing: false,
+    feedback: null,
+  },
 };
 
 let toastTimer = null;
+let cloudSyncTimer = null;
 
 function showToast(msg) {
   ui.toast = msg;
@@ -61,6 +83,101 @@ function showToast(msg) {
     ui.toast = null;
     render();
   }, 3600);
+}
+
+function pushAndroidBgSettings() {
+  if (!runningOnAndroid) return;
+  syncAndroidBackgroundConfig({
+    serverUrl: cloudSession.serverUrl,
+    token: cloudSession.token,
+    enabled: Boolean(cloudSession.token && androidStatus?.connected),
+  });
+}
+
+function autoRegisterDiscoveredWingsIfEmpty(sourceNote = 'Auto-created from imported flights.') {
+  if (state.gliders.length > 0 || state.flights.length === 0) return;
+  const { unassignedModels } = matchFlightsToGliders(state.flights, state.gliders, {});
+  const nowIso = new Date().toISOString();
+  for (const m of unassignedModels) {
+    if (!m.modelName || m.modelName === 'Unknown Glider') continue;
+    const parts = m.modelName.split(/\s+/);
+    const defaults = getDefaultIntervals(m.faiClass);
+    state.gliders.push({
+      id: `glider-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      manufacturer: parts[0] || m.modelName,
+      model: parts.slice(1).join(' ') || m.modelName,
+      xcontestModelName: m.modelName,
+      nickname: '',
+      size: '',
+      faiClass: m.faiClass || 'EN-B',
+      serialNumber: '',
+      purchaseDate: null,
+      retiredDate: null,
+      status: GLIDER_STATUS.ACTIVE,
+      initialHours: 0,
+      kitingHours: 0,
+      kitingWearWeight: 1.0,
+      trimIntervalHours: defaults.trimHours,
+      trimIntervalMonths: defaults.trimMonths,
+      inspectionIntervalHours: defaults.checkHours,
+      inspectionIntervalMonths: defaults.checkMonths,
+      notes: sourceNote,
+      updatedAt: nowIso,
+    });
+  }
+}
+
+async function runCloudSync({ silent = false, replace = false } = {}) {
+  if (!cloudSession?.token) return;
+  ui.cloud.syncing = true;
+  if (!silent) render();
+
+  try {
+    const res = replace
+      ? await cloud.replaceState(cloudSession, state)
+      : await cloud.syncState(cloudSession, state);
+
+    cloudSession = res.session;
+    const remoteHasData =
+      (res.state?.gliders?.length || 0) > 0 ||
+      (res.state?.flights?.length || 0) > 0 ||
+      (res.state?.maintenanceEvents?.length || 0) > 0;
+
+    if (remoteHasData || !state.isSampleData) {
+      state = storage.applyCloudSnapshot(state, res.state);
+      autoRegisterDiscoveredWingsIfEmpty('Auto-created from cloud sync.');
+      storage.save(state);
+    }
+
+    pushAndroidBgSettings();
+
+    if (!silent) {
+      ui.cloud.feedback = {
+        error: false,
+        message: `Synced cleanly (revision #${cloudSession.revision}, ${state.flights.length} flights, ${state.gliders.length} wings).`,
+      };
+      showToast('Cloud Sync complete.');
+    }
+  } catch (err) {
+    if (err.status === 401) {
+      cloudSession = cloud.clearAuth(cloudSession);
+      pushAndroidBgSettings();
+    }
+    if (!silent) {
+      ui.cloud.feedback = { error: true, message: err.message };
+    }
+  } finally {
+    ui.cloud.syncing = false;
+    render();
+  }
+}
+
+function scheduleCloudSync({ replace = false } = {}) {
+  if (!cloudSession?.token) return;
+  if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => {
+    runCloudSync({ silent: true, replace });
+  }, 600);
 }
 
 function computeModel() {
@@ -143,7 +260,11 @@ function render() {
     fleetHtml = `
       <div class="empty">
         <h3>No wings in this view</h3>
-        <p>Use the XContest bookmarklet above to sync from My flights, import .igc / JSON files, or add a wing manually.</p>
+        <p>${
+          runningOnAndroid
+            ? 'Connect your XCTrack Tracklogs folder above, sign in to Cloud Sync, or add a wing manually.'
+            : 'Use the XContest bookmarklet above, sign in to Cloud Sync from the Android app, import .igc / JSON files, or add a wing manually.'
+        }</p>
         <div style="display:flex;gap:8px;margin-top:6px;">
           <button type="button" class="btn btn-primary" data-action="open-add-glider">+ Add Wing</button>
           <button type="button" class="btn" data-action="open-import">Import IGC / JSON</button>
@@ -174,21 +295,27 @@ function render() {
       modalHtml = renderQuickLogModal(state.gliders);
     } else if (m.type === 'import') {
       modalHtml = renderImportBackupModal(ui.importFeedback);
+    } else if (m.type === 'cloud') {
+      modalHtml = renderCloudAccountModal(cloudSession, ui.cloud, runningOnAndroid);
     }
   }
 
+  const syncPanelHtml = runningOnAndroid
+    ? renderAndroidXCTrackPanel(androidStatus, cloudSession, state, ui)
+    : renderBookmarkletPanel(state, ui, bookmarkletHref);
+
   rootEl.innerHTML = `
-    ${renderTopbar()}
+    ${renderTopbar(cloudSession, ui.cloud)}
     <main class="shell">
-      ${renderBookmarkletPanel(state, ui, bookmarkletHref)}
+      ${syncPanelHtml}
       ${renderSummaryStrip(summary)}
       ${renderDiscoveryBanner(unassignedModels)}
       ${renderToolbar(ui, counts)}
       ${fleetHtml}
     </main>
     <footer class="footer-note">
-      <span>Paraglider Hours Tracker — Open-source standalone pilot tool (not affiliated with XContest.org).</span>
-      <span>Your wing data stays locally in your browser; use Import / Backup to move between devices.</span>
+      <span>Paraglider Hours Tracker — Open-source pilot tool (not affiliated with XContest.org).</span>
+      <span>Data stays in your browser or syncs via your optional Cloudflare D1 account.</span>
     </footer>
     ${modalHtml}
     ${ui.toast ? `<div class="toast" role="status">${ui.toast}</div>` : ''}
@@ -202,10 +329,7 @@ function processBookmarkletHash() {
   try {
     const decoded = decodeBookmarkletHash(hash);
     if (!decoded || !decoded.flights.length) {
-      ui.syncStatus = {
-        kind: 'warn',
-        message: 'Bookmarklet payload contained 0 flights.',
-      };
+      ui.syncStatus = { kind: 'warn', message: 'Bookmarklet payload contained 0 flights.' };
       return true;
     }
 
@@ -225,38 +349,9 @@ function processBookmarkletHash() {
       lastSyncSource: 'bookmarklet',
     };
 
-    // Auto-register discovered wings when starting from demo or an empty fleet
-    if (state.gliders.length === 0 && state.flights.length > 0) {
-      const { unassignedModels } = matchFlightsToGliders(state.flights, state.gliders, {});
-      for (const m of unassignedModels) {
-        if (!m.modelName || m.modelName === 'Unknown Glider') continue;
-        const parts = m.modelName.split(/\s+/);
-        const defaults = getDefaultIntervals(m.faiClass);
-        state.gliders.push({
-          id: `glider-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          manufacturer: parts[0] || m.modelName,
-          model: parts.slice(1).join(' ') || m.modelName,
-          xcontestModelName: m.modelName,
-          nickname: '',
-          size: '',
-          faiClass: m.faiClass || 'EN-B',
-          serialNumber: '',
-          purchaseDate: null,
-          retiredDate: null,
-          status: GLIDER_STATUS.ACTIVE,
-          initialHours: 0,
-          kitingHours: 0,
-          kitingWearWeight: 1.0,
-          trimIntervalHours: defaults.trimHours,
-          trimIntervalMonths: defaults.trimMonths,
-          inspectionIntervalHours: defaults.checkHours,
-          inspectionIntervalMonths: defaults.checkMonths,
-          notes: 'Auto-created from XContest bookmarklet sync.',
-        });
-      }
-    }
-
+    autoRegisterDiscoveredWingsIfEmpty('Auto-created from XContest bookmarklet sync.');
     storage.save(state);
+    scheduleCloudSync();
 
     const missingDur = decoded.flights.filter((f) => f.durationMissing).length;
     const seasonNote = decoded.season ? ` (season ${decoded.season})` : '';
@@ -287,6 +382,52 @@ function processBookmarkletHash() {
   return true;
 }
 
+// Native Android callback invoked by MainActivity after scanning XCTrack/Tracklogs
+window.__onAndroidTracklogsSynced = (rawPayload) => {
+  try {
+    const payload = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
+    if (runningOnAndroid) {
+      androidStatus = getAndroidFolderStatus();
+    }
+    if (payload?.error) {
+      ui.syncStatus = { kind: 'error', message: payload.error };
+      render();
+      return;
+    }
+
+    const incoming = Array.isArray(payload?.flights) ? payload.flights : [];
+    if (incoming.length > 0) {
+      const merged = storage.mergeSyncedFlights(state, incoming, { clearSampleIfDemo: true });
+      state = merged.state;
+      state.syncConfig = {
+        ...state.syncConfig,
+        lastSyncedAt: new Date().toISOString(),
+        lastSyncSource: 'android_xctrack',
+      };
+      autoRegisterDiscoveredWingsIfEmpty('Auto-created from XCTrack Tracklogs.');
+      storage.save(state);
+      pushAndroidBgSettings();
+      scheduleCloudSync();
+
+      ui.syncStatus = {
+        kind: 'ok',
+        message: `XCTrack scan complete: ${merged.addedCount} new flights added, ${merged.skippedCount} already synced (${payload.scannedFiles || incoming.length} .igc files checked).`,
+      };
+      showToast(`Imported ${merged.addedCount} new XCTrack flights.`);
+    } else {
+      ui.syncStatus = {
+        kind: 'info',
+        message: `XCTrack folder checked (${payload?.scannedFiles || 0} .igc files) — all flights are up to date.`,
+      };
+      pushAndroidBgSettings();
+      render();
+    }
+  } catch (err) {
+    ui.syncStatus = { kind: 'error', message: `XCTrack scan error: ${err.message}` };
+    render();
+  }
+};
+
 // Event delegation
 rootEl.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
@@ -302,6 +443,58 @@ rootEl.addEventListener('click', (e) => {
 
   if (action === 'close-modal') {
     ui.modal = null;
+    render();
+    return;
+  }
+
+  if (action === 'open-cloud') {
+    ui.cloud.feedback = null;
+    ui.modal = { type: 'cloud' };
+    render();
+    return;
+  }
+
+  if (action === 'set-auth-mode') {
+    ui.cloud.authMode = el.dataset.mode === 'register' ? 'register' : 'login';
+    ui.cloud.feedback = null;
+    render();
+    return;
+  }
+
+  if (action === 'cloud-sync-now') {
+    runCloudSync({ silent: false });
+    return;
+  }
+
+  if (action === 'cloud-logout') {
+    cloud.logout(cloudSession).then((next) => {
+      cloudSession = next;
+      pushAndroidBgSettings();
+      ui.cloud.feedback = null;
+      showToast('Signed out of Cloud Sync.');
+    });
+    return;
+  }
+
+  if (action === 'android-pick-folder') {
+    ui.syncStatus = { kind: 'info', message: 'Opening Android folder picker — choose XCTrack -> Tracklogs.' };
+    render();
+    pickXCTrackFolder();
+    return;
+  }
+
+  if (action === 'android-scan') {
+    ui.syncStatus = { kind: 'info', message: 'Scanning XCTrack Tracklogs folder for .igc files...' };
+    render();
+    scanXCTrackNow();
+    return;
+  }
+
+  if (action === 'android-disconnect') {
+    disconnectXCTrackFolder();
+    androidStatus = getAndroidFolderStatus();
+    pushAndroidBgSettings();
+    ui.syncStatus = { kind: 'info', message: 'Disconnected XCTrack Tracklogs folder.' };
     render();
     return;
   }
@@ -422,26 +615,39 @@ rootEl.addEventListener('click', (e) => {
       inspectionIntervalHours: defaults.checkHours,
       inspectionIntervalMonths: defaults.checkMonths,
       notes: '',
+      updatedAt: new Date().toISOString(),
     });
+    state.isSampleData = false;
     storage.save(state);
+    scheduleCloudSync();
     showToast(`Added ${full} to your fleet.`);
     return;
   }
 
   if (action === 'delete-glider') {
     const id = el.dataset.gliderId;
+    const nowIso = new Date().toISOString();
+    state.tombstones = state.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} };
+    state.tombstones.gliders[id] = nowIso;
+    for (const ev of state.maintenanceEvents) {
+      if (ev.gliderId === id) state.tombstones.maintenanceEvents[ev.id] = nowIso;
+    }
     state.gliders = state.gliders.filter((g) => g.id !== id);
     state.maintenanceEvents = state.maintenanceEvents.filter((ev) => ev.gliderId !== id);
     ui.modal = null;
     storage.save(state);
+    scheduleCloudSync();
     showToast('Wing removed from fleet.');
     return;
   }
 
   if (action === 'delete-event') {
     const id = el.dataset.eventId;
+    state.tombstones = state.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} };
+    state.tombstones.maintenanceEvents[id] = new Date().toISOString();
     state.maintenanceEvents = state.maintenanceEvents.filter((ev) => ev.id !== id);
     storage.save(state);
+    scheduleCloudSync();
     showToast('Maintenance entry deleted.');
     return;
   }
@@ -499,6 +705,7 @@ rootEl.addEventListener('click', (e) => {
     state = storage.clearAll();
     ui.syncStatus = null;
     ui.importFeedback = { error: false, message: 'Cleared all local data.' };
+    scheduleCloudSync({ replace: true });
     render();
   }
 });
@@ -515,6 +722,7 @@ rootEl.addEventListener('change', async (e) => {
     state.flightOverrides = state.flightOverrides || {};
     state.flightOverrides[target.dataset.flightId] = target.value;
     storage.save(state);
+    scheduleCloudSync();
     showToast('Flight reassigned.');
     return;
   }
@@ -546,6 +754,31 @@ rootEl.addEventListener('submit', async (e) => {
   e.preventDefault();
   const fd = new FormData(form);
 
+  if (form.dataset.form === 'cloud-auth') {
+    const serverUrl = String(fd.get('serverUrl') || cloudSession.serverUrl || '').trim();
+    const email = String(fd.get('email') || '').trim();
+    const password = String(fd.get('password') || '');
+    const deviceLabel = runningOnAndroid ? 'Android XCTrack App' : 'Web Browser';
+
+    ui.cloud.syncing = true;
+    ui.cloud.feedback = null;
+    render();
+
+    try {
+      cloudSession =
+        ui.cloud.authMode === 'register'
+          ? await cloud.register({ serverUrl, email, password, deviceLabel })
+          : await cloud.login({ serverUrl, email, password, deviceLabel });
+
+      await runCloudSync({ silent: false });
+    } catch (err) {
+      ui.cloud.syncing = false;
+      ui.cloud.feedback = { error: true, message: err.message };
+      render();
+    }
+    return;
+  }
+
   if (form.dataset.form === 'quick-log') {
     const gliderId = String(fd.get('gliderId') || '');
     const kind = String(fd.get('kind') || 'kiting');
@@ -558,9 +791,13 @@ rootEl.addEventListener('submit', async (e) => {
     const wing = state.gliders.find((g) => g.id === gliderId);
     if (!wing) return;
 
+    const nowIso = new Date().toISOString();
     if (kind === 'kiting') {
       wing.kitingHours = Math.round(((Number(wing.kitingHours) || 0) + totalSec / 3600) * 100) / 100;
+      wing.updatedAt = nowIso;
+      state.isSampleData = false;
       storage.save(state);
+      scheduleCloudSync();
       ui.modal = null;
       showToast(`Added ${(totalSec / 3600).toFixed(2)} h ground handling to ${wing.manufacturer} ${wing.model}.`);
     } else {
@@ -580,9 +817,11 @@ rootEl.addEventListener('submit', async (e) => {
         url: null,
         pilotGliderId: wing.id,
         source: 'manual',
+        updatedAt: nowIso,
       });
       state.isSampleData = false;
       storage.save(state);
+      scheduleCloudSync();
       ui.modal = null;
       showToast(`Logged flight on ${wing.manufacturer} ${wing.model}.`);
     }
@@ -591,6 +830,7 @@ rootEl.addEventListener('submit', async (e) => {
 
   if (form.dataset.form === 'glider') {
     const id = form.dataset.gliderId;
+    const nowIso = new Date().toISOString();
     const payload = {
       manufacturer: String(fd.get('manufacturer') || '').trim(),
       model: String(fd.get('model') || '').trim(),
@@ -608,6 +848,7 @@ rootEl.addEventListener('submit', async (e) => {
       inspectionIntervalHours: Math.max(0, Number(fd.get('inspectionIntervalHours')) || 0),
       inspectionIntervalMonths: Math.max(0, Number(fd.get('inspectionIntervalMonths')) || 0),
       notes: String(fd.get('notes') || '').trim(),
+      updatedAt: nowIso,
     };
 
     state.isSampleData = false;
@@ -615,12 +856,14 @@ rootEl.addEventListener('submit', async (e) => {
       state.gliders = state.gliders.map((g) => (g.id === id ? { ...g, ...payload } : g));
       ui.modal = { type: 'detail', gliderId: id };
       storage.save(state);
+      scheduleCloudSync();
       showToast(`Updated ${payload.manufacturer} ${payload.model}.`);
     } else {
       const newId = `glider-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       state.gliders.unshift({ id: newId, retiredDate: null, kitingWearWeight: 1.0, ...payload });
       ui.modal = { type: 'detail', gliderId: newId };
       storage.save(state);
+      scheduleCloudSync();
       showToast(`Added ${payload.manufacturer} ${payload.model}.`);
     }
     return;
@@ -638,10 +881,13 @@ rootEl.addEventListener('submit', async (e) => {
       porositySec: por !== '' && Number.isFinite(Number(por)) ? Number(por) : null,
       cost: String(fd.get('cost') || '').trim(),
       notes: String(fd.get('notes') || '').trim(),
+      updatedAt: new Date().toISOString(),
     });
+    state.isSampleData = false;
     ui.detailTab = 'maintenance';
     ui.modal = { type: 'detail', gliderId };
     storage.save(state);
+    scheduleCloudSync();
     showToast('Service logged and maintenance timers updated.');
   }
 });
@@ -692,6 +938,7 @@ async function handleFiles(files) {
         const res = parseXContestJson(text);
         if (res.kind === 'backup') {
           state = storage.restoreBackup(res.backup);
+          scheduleCloudSync({ replace: true });
           ui.importFeedback = {
             error: false,
             message: `Restored backup (${state.gliders.length} wings, ${state.flights.length} flights, ${state.maintenanceEvents.length} service records).`,
@@ -714,6 +961,9 @@ async function handleFiles(files) {
 
   const merged = storage.mergeSyncedFlights(state, incoming, { clearSampleIfDemo: true });
   state = merged.state;
+  autoRegisterDiscoveredWingsIfEmpty('Auto-created from imported flight files.');
+  storage.save(state);
+  scheduleCloudSync();
   ui.importFeedback = {
     error: false,
     message: `Imported ${merged.addedCount} new flights (${merged.updatedCount} durations filled, ${merged.skippedCount} duplicates skipped).${errors.length ? ` Warnings: ${errors.join('; ')}` : ''}`,
@@ -721,7 +971,7 @@ async function handleFiles(files) {
   render();
 }
 
-// Process bookmarklet hash payload if opened from XContest, then render
+// Startup: handle bookmarklet hash, render, pull cloud sync if signed in, and trigger Android scan if connected
 processBookmarkletHash();
 render();
 
@@ -730,3 +980,10 @@ window.addEventListener('hashchange', () => {
     render();
   }
 });
+
+if (cloudSession?.token) {
+  runCloudSync({ silent: true });
+}
+if (runningOnAndroid && androidStatus?.connected) {
+  scanXCTrackNow();
+}

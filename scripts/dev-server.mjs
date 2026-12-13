@@ -1,8 +1,8 @@
 /**
  * Local development server for Paraglider Hours Tracker.
  * Serves ./public static assets and delegates /api/* requests directly
- * to the Cloudflare Worker handler (worker/index.js) so local development
- * behaves identically to production Workers deployment.
+ * to the Cloudflare Worker handler (worker/index.js) backed by a local D1 shim
+ * so auth + multi-device cloud sync can be tested identically to Cloudflare Workers + D1.
  */
 
 import http from 'node:http';
@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import worker from '../worker/index.js';
+import { createLocalD1 } from '../worker/localD1.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +18,7 @@ const ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 4174);
 const HOST = process.env.HOST || '127.0.0.1';
+const LOCAL_DB = createLocalD1(path.join(ROOT, '.local-dev-db.json'));
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -44,14 +46,23 @@ function safeResolvePublic(urlPath) {
   return resolved;
 }
 
+async function readBodyBuffer(req) {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return undefined;
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
 async function handleApi(req, res) {
   const fullUrl = `http://${req.headers.host || `${HOST}:${PORT}`}${req.url}`;
+  const body = await readBodyBuffer(req);
   const webReq = new Request(fullUrl, {
     method: req.method,
     headers: req.headers,
+    body,
   });
 
-  const webRes = await worker.fetch(webReq, {});
+  const webRes = await worker.fetch(webReq, { DB: LOCAL_DB });
 
   const headersObj = {};
   webRes.headers.forEach((val, key) => {
@@ -59,8 +70,8 @@ async function handleApi(req, res) {
   });
 
   res.writeHead(webRes.status, headersObj);
-  const body = Buffer.from(await webRes.arrayBuffer());
-  res.end(body);
+  const resBody = Buffer.from(await webRes.arrayBuffer());
+  res.end(resBody);
 }
 
 const server = http.createServer(async (req, res) => {

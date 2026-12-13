@@ -1,55 +1,71 @@
 # Paraglider Hours Tracker
 
-A standalone web dashboard for paraglider pilots who fly with XCTrack / XContest and want a quick view of wing hours, line trim intervals, 2-year checks, and total canopy wear — without needing XContest to build or maintain any integration.
+A standalone web dashboard and Android companion app for paraglider pilots who want automatic wing hours, line trim intervals, 2-year check alerts, and total canopy wear tracking — with optional $0/month multi-device sync via Cloudflare Workers + D1 (no Google Drive required).
 
-## What It Does
+## Components
 
-- **One-click XContest Browser Bookmarklet:** Drag the bookmarklet button onto your browser's bookmarks bar once. Whenever you want to sync, open your signed-in XContest **My flights** page (any season) and click the bookmark — it reads your rendered flight rows directly from the page, pulls missing airtime from same-origin flight detail pages, and transfers them straight to this dashboard via a private `#xc-import` URL fragment (never sent to any server). Works for **both public and private flights**.
-- **File Import (IGC / JSON / CSV):** Drag and drop raw **`.igc`** tracklogs from XCTrack / FlySkyHy / Oudie / Skytraxx, XContest **JSON** exports, or **`.csv`** logbooks under **Import / Backup** with automatic deduplication.
-- **Automatic wing discovery:** Any glider model found in your flights that is not yet in your quiver appears in a one-click banner so you can start tracking it immediately.
-- **Wear & maintenance tracking:**
-  - Dual-trigger alerts (whichever comes first: hours or calendar months) for **Line Trim Checks** and **Full 2-Year / J-Checks**, with EN-class default intervals (`EN-A` through `CCC` + `Tandem`) that you can customize per wing.
-  - Tracks **logged flight hours**, **prior hours** (for used wings), and **ground handling / kiting hours** with a configurable wear weight multiplier.
-  - Supports multiple serial numbers of the same glider model using ownership date windows and per-flight reassignment overrides.
-- **Zero-account privacy & portable backups:** All fleet, flight, and maintenance data lives in your browser's `localStorage` with one-click JSON Backup & Restore plus a printable Wing Maintenance & Resale Dossier.
+1. **Android Companion App (`android/`) — Sideload APK Prototype**
+   - Uses Android's standard Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) to connect directly to XCTrack's `Tracklogs` folder via XCTrack's `DocumentsProvider` (Play-Store-compliant, no root, works on Android 8–16).
+   - Scans `.igc` files locally (`HFDTE`, `HFGTY` glider model, `HFSIT` site, exact flight duration from `B`-records) with metadata caching so repeat scans take milliseconds.
+   - Captures **every** flight — including local sled rides and private flights never uploaded to XContest.
+   - Periodic background sync (`JobScheduler`) pushes new flights to your Cloudflare D1 account so your web dashboard stays up to date automatically.
 
-## Architecture
+2. **Web Portal (`public/`) — Any Device (Desktop, Android, iOS)**
+   - Works standalone in the browser with local storage, or syncs live with the Android app via email/password **Cloud Sync**.
+   - Includes drag-and-drop **`.igc` / XContest JSON / `.csv`** import (works with FlySkyHy, Oudie, Skytraxx, and XCTrack exports), the **One-Click XContest Browser Bookmarklet**, manual flight & ground-handling logging, dual-trigger trim/inspection alerts, and a printable Wing Maintenance & Resale Dossier.
 
-- **`public/`** — 100% static, zero-dependency vanilla ES-module dashboard (`index.html`, `styles/app.css`, `src/`).
-- **`worker/`** — Minimal Cloudflare Worker (`worker/index.js`) serving `./public` static assets via `[assets]` plus `/api/health`.
-- **Cost:** $0/month on **Cloudflare Workers** (free tier, unlimited static asset requests) or **GitHub Pages** (free static hosting directly from `./public`).
+3. **Cloudflare Workers + D1 Backend (`worker/` + `migrations/`)**
+   - Serves `./public` static assets and the `/api/auth/*` + `/api/cloud/*` sync endpoints from a single free-tier Cloudflare Workers deployment ($0/month; D1 free tier includes 5 GB storage, 5M row reads/day, 100k writes/day).
+   - Zero third-party auth or database dependencies (uses built-in Web Crypto `PBKDF2-SHA256` + hashed bearer tokens).
 
-## Deploy for Free
+---
 
-### Option A: Cloudflare Workers (Auto-Deploys on Git Push)
+## Setup & Deployment ($0/month)
+
+### 1. Deploy Web Portal + API to Cloudflare Workers
 
 1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/) (free account, no credit card needed).
-2. Go to **Workers & Pages** -> **Create** -> **Workers** -> **Import a repository**.
-3. Select `d542east/paraglider-hours-tracker`. Cloudflare reads `wrangler.toml` (`main = "worker/index.js"`, `assets.directory = "./public"`) automatically.
-4. Click **Deploy**. Your dashboard will be live at `https://paraglider-hours-tracker.<your-subdomain>.workers.dev`.
+2. Go to **Workers & Pages** -> **Create** -> **Workers** -> **Import a repository** and select `d542east/paraglider-hours-tracker`.
+3. Click **Deploy** — your portal is now live at `https://paraglider-hours-tracker.<your-subdomain>.workers.dev`.
 
-### Option B: Deploy from Terminal with Wrangler
+### 2. Enable Multi-Device Cloud Sync (Cloudflare D1 — 60 seconds, no CLI needed)
 
-```bash
-npx wrangler login
-npm run deploy
-```
+1. In the Cloudflare Dashboard, go to **Storage & Databases** -> **D1 SQL Database** -> **Create** and name it `paraglider-hours-db`.
+2. Open your Worker (`paraglider-hours-tracker`) -> **Settings** -> **Bindings** -> **Add** -> **D1 database**:
+   - **Variable name:** `DB`
+   - **D1 database:** `paraglider-hours-db`
+   - Save and deploy.
+3. Done — the Worker automatically creates its tables (`users`, `sessions`, `pilot_snapshots`) on the first sign-up request (or you can apply `migrations/0001_init.sql` via Wrangler).
 
-### Option C: GitHub Pages
+### 3. Sideload the Android App (Prototype Testing)
 
-Because the dashboard is 100% static under `public/`, you can also publish `public/` on GitHub Pages, Cloudflare Pages, or Netlify with zero backend setup — the bookmarklet automatically targets whichever URL you open the dashboard from.
+- **From GitHub Actions (no local Android SDK needed):** Open the **Actions** tab on GitHub -> latest **Build Android Sideload APK** run -> download `paraglider-hours-tracker-android-apk` -> transfer `paraglider-hours-tracker-debug.apk` to your Android phone and install it (allow "Install unknown apps" once).
+- **Or build locally:**
+  ```bash
+  npm run build:android
+  # Output: dist/paraglider-hours-tracker-debug.apk
+  ```
+- **In the Android app:**
+  1. Tap **Connect XCTrack Tracklogs Folder** -> open the left drawer -> pick **XCTrack -> Tracklogs** -> **Use this folder**.
+  2. Tap **Cloud Sync** in the top bar -> enter your Cloudflare Worker URL (`https://paraglider-hours-tracker.<your-subdomain>.workers.dev`) and create/sign into your account.
+  3. Open the same URL on your laptop and sign in with the same email/password to view and manage your synced fleet.
+
+---
 
 ## Local Development & Tests
 
-Requires Node.js 20+ (zero `npm install` packages required).
+Requires Node.js 20+ (and Android SDK + JDK 17+ only if building the `.apk` locally).
 
 ```bash
-# Run unit tests (bookmarklet codec/parser, wear metrics, wing matcher, file importers)
+# Run all unit tests (Cloud Sync API, bookmarklet, wear metrics, wing matcher, file importers)
 npm test
 
-# Start local dev server
+# Start local dev server (includes local D1 shim so Cloud Sync works locally)
 npm run dev
 # -> http://127.0.0.1:4174
+
+# Build sideloadable Android APK
+npm run build:android
 ```
 
 ## License

@@ -1,0 +1,37 @@
+name: Build Android Sideload APK
+
+on:
+  push:
+    branches: [main, initial-release]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build & sign debug sideload APK
+        run: npm run build:android
+
+      - name: Upload sideloadable APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: paraglider-hours-tracker-android-apk
+          path: dist/paraglider-hours-tracker-debug.apk
+          retention-days: 30

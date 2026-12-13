@@ -69,6 +69,7 @@ export class TrackerStorage {
       maintenanceEvents: Array.isArray(backup.maintenanceEvents) ? backup.maintenanceEvents : [],
       flights: Array.isArray(backup.flights) ? backup.flights : [],
       flightOverrides: backup.flightOverrides || {},
+      tombstones: backup.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
     };
     return this.save(next);
   }
@@ -83,13 +84,32 @@ export class TrackerStorage {
             maintenanceEvents: [],
             flights: [],
             flightOverrides: {},
+            tombstones: { gliders: {}, flights: {}, maintenanceEvents: {} },
           }
-        : { ...state, isSampleData: false };
+        : {
+            ...state,
+            isSampleData: false,
+            tombstones: state.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
+          };
 
     const merged = mergeFlightsDeduplicated(baseState.flights, incomingFlights);
     baseState.flights = merged.merged;
     this.save(baseState);
     return { state: baseState, ...merged };
+  }
+
+  applyCloudSnapshot(state, cloudState) {
+    const next = {
+      ...state,
+      isSampleData: false,
+      pilot: cloudState.pilot || state.pilot || { username: '', displayName: '', country: '' },
+      gliders: Array.isArray(cloudState.gliders) ? cloudState.gliders : [],
+      maintenanceEvents: Array.isArray(cloudState.maintenanceEvents) ? cloudState.maintenanceEvents : [],
+      flights: Array.isArray(cloudState.flights) ? cloudState.flights : [],
+      flightOverrides: cloudState.flightOverrides || {},
+      tombstones: cloudState.tombstones || { gliders: {}, flights: {}, maintenanceEvents: {} },
+    };
+    return this.save(next);
   }
 
   resetSample() {
@@ -108,6 +128,7 @@ export class TrackerStorage {
       maintenanceEvents: [],
       flights: [],
       flightOverrides: {},
+      tombstones: { gliders: {}, flights: {}, maintenanceEvents: {} },
     });
   }
 }

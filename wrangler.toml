@@ -5,3 +5,13 @@ compatibility_date = "2025-09-01"
 [assets]
 directory = "./public"
 binding = "ASSETS"
+
+# Cloud Sync Database (Cloudflare D1 — free tier: 5 GB, 5M reads/day, 100k writes/day)
+# 1. Run: npx wrangler d1 create paraglider-hours-db
+# 2. Paste the returned database_id below (or bind DB in Cloudflare Dashboard -> Settings -> Bindings)
+# 3. Run: npx wrangler d1 migrations apply paraglider-hours-db --remote
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "paraglider-hours-db"
+# database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

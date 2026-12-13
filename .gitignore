@@ -1,4 +1,13 @@
 node_modules/
 .wrangler/
+.dev.vars
+.local-dev-db.json
 .DS_Store
-*.log
+dist/
+android/build/
+android/app/build/
+android/app/src/main/assets/www/
+*.keystore
+*.jks
+*.apk
+*.idsig
