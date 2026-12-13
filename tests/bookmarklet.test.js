@@ -261,3 +261,85 @@ test('generated bookmarklet parses XContest spaced-colon airtime ("0 : 49 h" -> 
   assert.equal(decoded.flights[1].durationSec, 6 * 3600 + 42 * 60);
   assert.equal(decoded.flights[1].faiClass, 'EN-D');
 });
+
+test('generated bookmarklet uses official XContest Export JSON link first for exact airtime to the second', async () => {
+  const target = 'https://wings.example.com/';
+  const src = buildBookmarkletSource(target);
+
+  const mockPayload = {
+    items: [
+      {
+        id: 4140653,
+        league: {
+          flight: { link: 'https://www.xcontest.org/2023/world/en/flights/detail:d542east/27.08.2023/19:31' },
+          route: { type: 'FAI_TRIANGLE', distance: 6.299, duration: 'PT01H34M50S', points: 10.08 },
+        },
+        takeoff: { name: 'Raptor Ridge', countryIso: 'US' },
+        glider: { nameCompact: 'UP Dena', classFAI: 3, subclass: 'A' },
+        pointStart: { time: '2023-08-27T19:31:13Z' },
+        pointEnd: { time: '2023-08-27T21:33:28Z' },
+        stats: { duration: 'PT02H02M15S' },
+      },
+    ],
+  };
+
+  let createdLinkHref = null;
+  const mockActionContainer = {
+    innerHTML: '',
+    appendChild(el) {
+      if (el.href) createdLinkHref = el.href;
+    },
+  };
+  const mockMsgEl = { textContent: '' };
+  const mockBox = {
+    id: '',
+    style: { cssText: '' },
+    innerHTML: '',
+    remove() {},
+    querySelector(sel) {
+      if (sel === '#pht-msg') return mockMsgEl;
+      if (sel === '#pht-actions') return mockActionContainer;
+      if (sel === '#pht-close') return {};
+      return null;
+    },
+  };
+  const jsonAnchor = {
+    href: 'https://www.xcontest.org/2023/world/en/my-flights/?export=json',
+    textContent: 'JSON',
+    getAttribute: (k) => (k === 'href' ? '?export=json' : null),
+  };
+
+  const mockDocument = {
+    body: { appendChild() {} },
+    getElementById: () => null,
+    createElement: (tag) => (tag === 'a' ? { href: '', style: {} } : mockBox),
+    querySelector: (sel) => (sel === '#login strong' ? { textContent: 'd542east' } : null),
+    querySelectorAll: (sel) => (sel.includes('a[href]') ? [jsonAnchor] : []),
+  };
+
+  const mockFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => mockPayload,
+  });
+
+  const runner = new Function('document', 'location', 'window', 'alert', 'fetch', src);
+  runner(
+    mockDocument,
+    { hostname: 'www.xcontest.org', pathname: '/2023/world/en/my-flights/' },
+    { open: () => null },
+    (msg) => { throw new Error(`Unexpected alert: ${msg}`); },
+    mockFetch
+  );
+
+  // Flush microtasks for async fetch promise chain
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.ok(createdLinkHref && createdLinkHref.startsWith(`${target}${HASH_PREFIX}`));
+  const decoded = decodeBookmarkletHash(createdLinkHref.slice(target.length));
+  assert.equal(decoded.flights.length, 1);
+  assert.equal(decoded.flights[0].gliderName, 'UP Dena');
+  assert.equal(decoded.flights[0].faiClass, 'EN-A');
+  assert.equal(decoded.flights[0].durationSec, 2 * 3600 + 2 * 60 + 15);
+  assert.equal(decoded.flights[0].takeoff, 'Raptor Ridge');
+});

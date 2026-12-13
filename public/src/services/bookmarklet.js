@@ -140,9 +140,16 @@ export function buildBookmarkletSource(dashboardUrl) {
 
   function clean(s){return String(s||'').replace(/\\s+/g,' ').trim();}
 
+  function parseIsoDur(str){
+    var m=/^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+(?:\\.\\d+)?)S)?$/i.exec(clean(str));
+    if(!m)return 0;
+    return Math.round((+(m[1]||0))*3600+(+(m[2]||0))*60+(+(m[3]||0)));
+  }
+
   function parseDur(txt){
     var s=clean(txt);
     if(!s)return 0;
+    if(/^PT/i.test(s))return parseIsoDur(s);
     var hms=/\\b(\\d{1,2})\\s*:\\s*(\\d{2})\\s*:\\s*(\\d{2})\\b/.exec(s);
     if(hms)return (+hms[1])*3600+(+hms[2])*60+(+hms[3]);
     var hm=/\\b(\\d{1,2})\\s*:\\s*(\\d{2})\\b/.exec(s);
@@ -181,8 +188,8 @@ export function buildBookmarkletSource(dashboardUrl) {
 
   function routeType(html){
     if(/closed\\s+fai|fai-closed|fl-c-fai/i.test(html))return 'Closed FAI triangle';
-    if(/fai\\s+triangle|fl-fai|disc-ft/i.test(html))return 'FAI triangle';
-    if(/flat\\s+triangle|free\\s+triangle|fl-tri/i.test(html))return 'Free triangle';
+    if(/fai[_\\s]+triangle|fl-fai|disc-ft/i.test(html))return 'FAI triangle';
+    if(/flat[_\\s]+triangle|free[_\\s]+triangle|fl-tri/i.test(html))return 'Free triangle';
     return 'Free flight';
   }
 
@@ -193,6 +200,106 @@ export function buildBookmarkletSource(dashboardUrl) {
     return btoa(bin).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
   }
 
+  var loginUser=document.querySelector('#login strong');
+  var pilot=loginUser?clean(loginUser.textContent):'';
+  var seasonM=/^\\/(20\\d{2})\\//.exec(location.pathname||'');
+  var season=seasonM?+seasonM[1]:null;
+  if(!season){
+    var selOpt=document.querySelector('#content select option:checked, #content select option[selected]');
+    var om=selOpt&&/(20\\d{2})/.exec(selOpt.textContent||'');
+    if(om)season=+om[1];
+  }
+
+  function makeOverlay(){
+    var prev=document.getElementById('pht-xc-overlay');
+    if(prev)prev.remove();
+    var box=document.createElement('div');
+    box.id='pht-xc-overlay';
+    box.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;width:330px;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 12px 30px rgba(15,23,42,0.22);font:13px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:14px 16px;';
+    box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><strong style="font-size:14px;">Paraglider Hours Tracker</strong><button type="button" id="pht-close" style="border:0;background:none;font-size:18px;cursor:pointer;color:#64748b;line-height:1;">&times;</button></div><div id="pht-msg" style="color:#334155;margin-bottom:10px;"></div><div id="pht-actions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>';
+    document.body.appendChild(box);
+    return box;
+  }
+
+  function showReadyInOverlay(box,flights){
+    var msgEl=box.querySelector('#pht-msg');
+    var actEl=box.querySelector('#pht-actions');
+    var totalSec=flights.reduce(function(a,f){return a+(f[4]||0);},0);
+    var hrs=(totalSec/3600).toFixed(1);
+    var url=DASH+'#xc-import=v1.'+b64u({v:1,p:pilot,s:season,f:flights});
+    msgEl.textContent='Ready: '+flights.length+' flights ('+hrs+' h'+(season?' · season '+season:'')+') from XContest.';
+    actEl.innerHTML='';
+    var a=document.createElement('a');
+    a.href=url;
+    a.target='_blank';
+    a.rel='noopener';
+    a.textContent='Open in Wing Tracker \\u2192';
+    a.style.cssText='display:inline-block;background:#df6308;color:#fff;text-decoration:none;font-weight:600;padding:8px 12px;border-radius:7px;';
+    a.onclick=function(){setTimeout(function(){box.remove();},400);};
+    actEl.appendChild(a);
+  }
+
+  // Path 1 (Preferred on My flights): Fetch XContest's native same-origin Export JSON directly
+  function findJsonExportLink(){
+    var links=Array.from(document.querySelectorAll('#content a[href], a[href]'));
+    return links.find(function(a){
+      var h=(a.getAttribute('href')||'').toLowerCase();
+      var t=clean(a.textContent).toLowerCase();
+      return (t==='json'&&h&&h.indexOf('javascript:')===-1)
+        ||(h.indexOf('json')!==-1&&(h.indexOf('export')!==-1||h.indexOf('flights')!==-1||h.indexOf('format=')!==-1||h.indexOf('download')!==-1))
+        ||(t.indexOf('export')!==-1&&t.indexOf('json')!==-1);
+    })||null;
+  }
+
+  var jsonLink=findJsonExportLink();
+  if(jsonLink&&typeof fetch==='function'){
+    var jBox=makeOverlay();
+    var jMsg=jBox.querySelector('#pht-msg');
+    jBox.querySelector('#pht-close').onclick=function(){jBox.remove();};
+    jMsg.textContent='Reading official XContest JSON export for '+(season||'current season')+'...';
+    fetch(jsonLink.href,{credentials:'same-origin'})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var items=Array.isArray(data)?data:(data&&data.items)||[];
+        var flights=[];
+        items.forEach(function(rec,idx){
+          var start=(rec.pointStart&&rec.pointStart.time)||rec.startTime||rec.date;
+          if(!start)return;
+          var end=(rec.pointEnd&&rec.pointEnd.time)||rec.endTime;
+          var dur=parseDur((rec.stats&&rec.stats.duration)||(rec.league&&rec.league.route&&rec.league.route.duration)||'');
+          if(!dur&&end){
+            var sMs=Date.parse(start),eMs=Date.parse(end);
+            if(!isNaN(sMs)&&!isNaN(eMs)&&eMs>sMs)dur=Math.round((eMs-sMs)/1000);
+          }
+          var gObj=rec.glider||{};
+          var gName=clean(gObj.nameCompact||gObj.name||'Unknown Glider')||'Unknown Glider';
+          var fai=mapCat('',gObj.subclass||gObj.faiClass||'');
+          var link=(rec.league&&rec.league.flight&&rec.league.flight.link)||rec.url||'';
+          var relPath=link?link.replace(/^https?:\\/\\/[^/]+/,''):'';
+          var id=relPath?('xc:'+relPath):('xcjson:'+(rec.id||idx));
+          var dist=Math.round(((rec.league&&rec.league.route&&rec.league.route.distance)||0)*100)/100;
+          var pts=Math.round(((rec.league&&rec.league.route&&rec.league.route.points)||0)*100)/100;
+          var rt=routeType((rec.league&&rec.league.route&&rec.league.route.type)||'');
+          var tk=clean((rec.takeoff&&rec.takeoff.name)||(rec.site&&rec.site.name)||'Unknown Launch');
+          var cc=clean((rec.takeoff&&rec.takeoff.countryIso)||'').toUpperCase();
+          flights.push([id,start,gName,fai,dur,dist,pts,rt,tk,cc,relPath]);
+        });
+        if(!flights.length){
+          jMsg.textContent='No flights found in this season on XContest.';
+          return;
+        }
+        showReadyInOverlay(jBox,flights);
+      })
+      .catch(function(){
+        jBox.remove();
+        runDomFallback();
+      });
+    return;
+  }
+
+  runDomFallback();
+
+  function runDomFallback(){
   function findTable(){
     var direct=document.querySelector('table.XClist, table.flights, #flights table');
     if(direct&&direct.querySelector('tbody tr'))return direct;
@@ -218,16 +325,6 @@ export function buildBookmarkletSource(dashboardUrl) {
   var launchCol=colIdx(['launch','takeoff','site']);
   var distCol=colIdx(['length','dist','km']);
   var ptsCol=colIdx(['points','pts','score']);
-
-  var loginUser=document.querySelector('#login strong');
-  var pilot=loginUser?clean(loginUser.textContent):'';
-  var seasonM=/^\\/(20\\d{2})\\//.exec(location.pathname||'');
-  var season=seasonM?+seasonM[1]:null;
-  if(!season){
-    var selOpt=document.querySelector('#content select option:checked, #content select option[selected]');
-    var om=selOpt&&/(20\\d{2})/.exec(selOpt.textContent||'');
-    if(om)season=+om[1];
-  }
 
   var rows=Array.from(tbl.querySelectorAll('tbody tr'));
   var flights=[];
@@ -329,57 +426,33 @@ export function buildBookmarkletSource(dashboardUrl) {
     return;
   }
 
-  function buildTargetUrl(){
-    return DASH+'#xc-import=v1.'+b64u({v:1,p:pilot,s:season,f:flights});
-  }
-
   function extractDetailDur(html){
-    var m=/(?:airtime|duration|flight\\s*time|doba\\s*letu)[^<\\d]{0,40}(?:<[^>]+>\\s*)*(\\d{1,2}\\s*:\\s*\\d{2}(?:\\s*:\\s*\\d{2})?)/i.exec(html);
-    if(m)return parseDur(m[1]);
-    var h=/(?:\\u231B|&#8987;)\\s*(\\d{1,2}\\s*:\\s*\\d{2}(?:\\s*:\\s*\\d{2})?)/i.exec(html);
+    // Require HH:MM:SS or explicit trailing 'h' to avoid ever capturing a takeoff clock time or MM:SS
+    var hms=/(?:airtime|duration|flight\\s*time|doba\\s*letu)[^<\\d]{0,60}(?:<[^>]+>\\s*)*(\\d{1,2}\\s*:\\s*\\d{2}\\s*:\\s*\\d{2})/i.exec(html);
+    if(hms)return parseDur(hms[1]);
+    var h=/(?:\\u231B|&#8987;)\\s*(\\d{1,2}\\s*:\\s*\\d{2}\\s*:\\s*\\d{2})/i.exec(html);
     if(h)return parseDur(h[1]);
+    var hmH=/(?:airtime|duration|flight\\s*time|doba\\s*letu)[^<\\d]{0,60}(?:<[^>]+>\\s*)*(\\d{1,2}\\s*:\\s*\\d{2})\\s*h\\b/i.exec(html);
+    if(hmH)return parseDur(hmH[1]);
     return 0;
   }
-
-  var prev=document.getElementById('pht-xc-overlay');
-  if(prev)prev.remove();
 
   var missing=flights.filter(function(f){return f[4]===0&&f[10];});
 
   if(!missing.length){
-    var u=buildTargetUrl();
+    var u=DASH+'#xc-import=v1.'+b64u({v:1,p:pilot,s:season,f:flights});
     var opened=window.open(u,'_blank');
     if(opened)return;
   }
 
-  var box=document.createElement('div');
-  box.id='pht-xc-overlay';
-  box.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;width:320px;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 12px 30px rgba(15,23,42,0.22);font:13px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:14px 16px;';
-  box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><strong style="font-size:14px;">Paraglider Hours Tracker</strong><button type="button" id="pht-close" style="border:0;background:none;font-size:18px;cursor:pointer;color:#64748b;line-height:1;">&times;</button></div><div id="pht-msg" style="color:#334155;margin-bottom:10px;"></div><div id="pht-actions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>';
-  document.body.appendChild(box);
+  var box=makeOverlay();
   var msgEl=box.querySelector('#pht-msg');
   var actEl=box.querySelector('#pht-actions');
   var aborted=false;
   box.querySelector('#pht-close').onclick=function(){aborted=true;box.remove();};
 
-  function showReady(){
-    var totalSec=flights.reduce(function(a,f){return a+(f[4]||0);},0);
-    var hrs=(totalSec/3600).toFixed(1);
-    var url=buildTargetUrl();
-    msgEl.textContent='Ready: '+flights.length+' flights ('+hrs+' h'+(season?' · season '+season:'')+') from XContest.';
-    actEl.innerHTML='';
-    var a=document.createElement('a');
-    a.href=url;
-    a.target='_blank';
-    a.rel='noopener';
-    a.textContent='Open in Wing Tracker \\u2192';
-    a.style.cssText='display:inline-block;background:#df6308;color:#fff;text-decoration:none;font-weight:600;padding:8px 12px;border-radius:7px;';
-    a.onclick=function(){setTimeout(function(){box.remove();},400);};
-    actEl.appendChild(a);
-  }
-
   if(!missing.length){
-    showReady();
+    showReadyInOverlay(box,flights);
     return;
   }
 
@@ -390,7 +463,7 @@ export function buildBookmarkletSource(dashboardUrl) {
   skipBtn.type='button';
   skipBtn.textContent='Skip airtime & open now';
   skipBtn.style.cssText='border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;font-weight:600;padding:7px 10px;border-radius:7px;cursor:pointer;';
-  skipBtn.onclick=function(){aborted=true;showReady();};
+  skipBtn.onclick=function(){aborted=true;showReadyInOverlay(box,flights);};
   actEl.appendChild(skipBtn);
 
   (async function(){
@@ -410,8 +483,9 @@ export function buildBookmarkletSource(dashboardUrl) {
       }));
       if(!aborted)msgEl.textContent='Found '+flights.length+' flights. Reading airtime ('+done+'/'+limit+')...';
     }
-    if(!aborted)showReady();
+    if(!aborted)showReadyInOverlay(box,flights);
   })();
+  }
 })();`;
 }
 

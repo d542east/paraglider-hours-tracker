@@ -64,6 +64,36 @@ export function isFullBackupJson(parsed) {
   );
 }
 
+function normalizeFaiClass(raw = '') {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return '';
+  if (s === 'A') return 'EN-A';
+  if (s === 'B') return 'EN-B';
+  if (s === 'C') return 'EN-C';
+  if (s === 'D') return 'EN-D';
+  if (s === 'T' || s === 'BI') return 'Tandem';
+  if (s === 'CCC' || s.startsWith('EN-') || s === 'TANDEM') return s === 'TANDEM' ? 'Tandem' : s;
+  return String(raw || '').trim();
+}
+
+function normalizeRouteType(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return 'Free flight';
+  const upper = s.toUpperCase();
+  if (upper === 'FREE_FLIGHT') return 'Free flight';
+  if (upper === 'FREE_TRIANGLE' || upper === 'FLAT_TRIANGLE') return 'Free triangle';
+  if (upper === 'FAI_TRIANGLE') return 'FAI triangle';
+  if (upper === 'CLOSED_FAI_TRIANGLE') return 'Closed FAI triangle';
+  return s;
+}
+
+function canonicalFlightId(url, fallbackId) {
+  if (url && /\/flights\/detail:/i.test(String(url))) {
+    return `xc:${String(url).replace(/^https?:\/\/[^/]+/, '')}`;
+  }
+  return String(fallbackId);
+}
+
 export function parseXContestJson(jsonText) {
   let parsed;
   try {
@@ -93,7 +123,13 @@ export function parseXContestJson(jsonText) {
       const date = normalizeDate(startRaw) || new Date().toISOString();
 
       let durationSec = parseDurationToSeconds(
-        rec.stats?.duration ?? rec.durationSec ?? rec.duration ?? rec.airtime ?? rec.flightTime ?? rec.route?.duration
+        rec.stats?.duration ??
+          rec.durationSec ??
+          rec.duration ??
+          rec.airtime ??
+          rec.flightTime ??
+          rec.league?.route?.duration ??
+          rec.route?.duration
       );
       if (!durationSec && endRaw) {
         durationSec = durationFromTimestamps(date, normalizeDate(endRaw));
@@ -101,6 +137,7 @@ export function parseXContestJson(jsonText) {
 
       const gliderObj = typeof rec.glider === 'object' && rec.glider !== null ? rec.glider : null;
       const gliderName = (
+        gliderObj?.nameCompact ||
         gliderObj?.name ||
         [gliderObj?.manufacturer, gliderObj?.model].filter(Boolean).join(' ') ||
         (typeof rec.glider === 'string' ? rec.glider : '') ||
@@ -109,25 +146,35 @@ export function parseXContestJson(jsonText) {
         'Unknown Glider'
       ).trim();
 
-      const faiClass = String(
-        gliderObj?.faiClass || gliderObj?.category || rec.faiClass || rec.gliderClass || rec.class || ''
-      ).trim();
+      const faiClass = normalizeFaiClass(
+        gliderObj?.subclass ||
+          gliderObj?.faiClass ||
+          gliderObj?.category ||
+          rec.faiClass ||
+          rec.gliderClass ||
+          rec.class ||
+          ''
+      );
 
       const takeoff =
         rec.takeoff?.name ||
+        rec.site?.name ||
         (typeof rec.takeoff === 'string' ? rec.takeoff : '') ||
         rec.site ||
         rec.launch ||
         'Unknown Launch';
 
-      const distanceKm = Number(rec.route?.distance ?? rec.league?.route?.distance ?? rec.distanceKm ?? rec.distance ?? 0) || 0;
-      const points = Number(rec.route?.points ?? rec.league?.route?.points ?? rec.points ?? rec.score ?? 0) || 0;
+      const distanceKm =
+        Number(rec.league?.route?.distance ?? rec.route?.distance ?? rec.distanceKm ?? rec.distance ?? 0) || 0;
+      const points =
+        Number(rec.league?.route?.points ?? rec.route?.points ?? rec.points ?? rec.score ?? 0) || 0;
+      const flightUrl = rec.league?.flight?.link || rec.url || rec.detailUrl || null;
 
       return {
-        id: String(
+        id: canonicalFlightId(
+          flightUrl,
           rec.id ||
             rec.flightId ||
-            rec.url ||
             `xcjson-${date.slice(0, 16)}-${gliderName.toLowerCase().replace(/\s+/g, '_')}-${durationSec}-${index}`
         ),
         date,
@@ -135,12 +182,13 @@ export function parseXContestJson(jsonText) {
         gliderName,
         faiClass,
         durationSec,
+        durationMissing: durationSec === 0,
         distanceKm: Math.round(distanceKm * 100) / 100,
         points: Math.round(points * 100) / 100,
-        routeType: rec.route?.type || rec.league?.route?.type || rec.routeType || 'Free flight',
+        routeType: normalizeRouteType(rec.league?.route?.type || rec.route?.type || rec.routeType || 'Free flight'),
         takeoff,
         country: rec.takeoff?.countryIso || rec.country || '',
-        url: rec.url || rec.detailUrl || null,
+        url: flightUrl,
         source: 'xcontest_json',
       };
     });
@@ -260,16 +308,37 @@ export function parseCsvFlights(csvText) {
   };
 
   const headers = splitRow(lines[0]).map((h) => h.toLowerCase());
-  const findCol = (names) => headers.findIndex((h) => names.some((n) => h.includes(n)));
-  const dateCol = findCol(['date', 'start', 'time']);
-  const gliderCol = findCol(['glider', 'wing']);
-  const durCol = findCol(['duration', 'airtime', 'hours', 'length']);
-  const distCol = findCol(['distance', 'km']);
-  const takeoffCol = findCol(['takeoff', 'launch', 'site']);
-  const classCol = findCol(['class', 'fai', 'en']);
+  const findExact = (names) => {
+    for (const n of names) {
+      const idx = headers.indexOf(n);
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+  const findCol = (exactNames, fallbackParts = []) => {
+    const exact = findExact(exactNames);
+    if (exact !== -1) return exact;
+    return headers.findIndex((h) => fallbackParts.some((p) => h.includes(p)));
+  };
+
+  const dateCol = findCol(['pointstart_time', 'start_time', 'date', 'takeoff_time'], ['start', 'date']);
+  const endCol = findExact(['pointend_time', 'end_time']);
+  const gliderCol = findCol(['glider_namecompact', 'glider_name', 'glider', 'wing'], ['glider', 'wing']);
+  const durCol = findCol(
+    ['stats_duration', 'duration', 'airtime', 'flight_time', 'league_route_duration', 'hours'],
+    ['duration', 'airtime', 'hours']
+  );
+  const distCol = findCol(['league_route_distance', 'distance_km', 'distance', 'km'], ['distance', 'km']);
+  const ptsCol = findCol(['league_route_points', 'points', 'score'], ['points', 'score']);
+  const routeCol = findExact(['league_route_type', 'route_type', 'route']);
+  const takeoffCol = findCol(['takeoff_name', 'site_name', 'takeoff', 'launch', 'site'], ['takeoff', 'launch', 'site']);
+  const countryCol = findExact(['takeoff_countryiso', 'country_iso', 'country']);
+  const classCol = findCol(['glider_subclass', 'fai_class', 'glider_class', 'class'], ['subclass', 'class', 'fai']);
+  const linkCol = findExact(['league_flight_link', 'url', 'detail_url']);
+  const idCol = findExact(['id', 'flight_id']);
 
   if (dateCol === -1 || gliderCol === -1) {
-    throw new Error('CSV must include "date" and "glider" (or "wing") columns.');
+    throw new Error('CSV must include "date" (or "pointStart_time") and "glider" (or "glider_nameCompact") columns.');
   }
 
   const flights = [];
@@ -279,24 +348,33 @@ export function parseCsvFlights(csvText) {
     if (!date) continue;
     const gliderName = cols[gliderCol] || 'Unknown Glider';
     const rawDur = durCol !== -1 ? cols[durCol] : '';
-    const durationSec =
+    let durationSec =
       durCol !== -1 && headers[durCol].includes('hour') && /^\d+(\.\d+)?$/.test(rawDur)
         ? Math.round(Number(rawDur) * 3600)
         : parseDurationToSeconds(rawDur);
+    if (!durationSec && endCol !== -1 && cols[endCol]) {
+      durationSec = durationFromTimestamps(date, normalizeDate(cols[endCol]));
+    }
+    const flightUrl = linkCol !== -1 && cols[linkCol] ? cols[linkCol] : null;
+    const fallbackId =
+      idCol !== -1 && cols[idCol]
+        ? `xccsv-${cols[idCol]}`
+        : `csv-${date.slice(0, 16)}-${gliderName.toLowerCase().replace(/\s+/g, '_')}-${durationSec}-${i}`;
 
     flights.push({
-      id: `csv-${date.slice(0, 16)}-${gliderName.toLowerCase().replace(/\s+/g, '_')}-${durationSec}-${i}`,
+      id: canonicalFlightId(flightUrl, fallbackId),
       date,
       season: getXContestSeason(date),
       gliderName,
-      faiClass: classCol !== -1 ? cols[classCol] || '' : '',
+      faiClass: classCol !== -1 ? normalizeFaiClass(cols[classCol] || '') : '',
       durationSec,
-      distanceKm: distCol !== -1 ? Number(cols[distCol]) || 0 : 0,
-      points: 0,
-      routeType: 'CSV Import',
+      durationMissing: durationSec === 0,
+      distanceKm: distCol !== -1 ? Math.round((Number(cols[distCol]) || 0) * 100) / 100 : 0,
+      points: ptsCol !== -1 ? Math.round((Number(cols[ptsCol]) || 0) * 100) / 100 : 0,
+      routeType: routeCol !== -1 && cols[routeCol] ? normalizeRouteType(cols[routeCol]) : 'CSV Import',
       takeoff: takeoffCol !== -1 && cols[takeoffCol] ? cols[takeoffCol] : 'Unknown Launch',
-      country: '',
-      url: null,
+      country: countryCol !== -1 && cols[countryCol] ? cols[countryCol] : '',
+      url: flightUrl,
       source: 'csv_import',
     });
   }

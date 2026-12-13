@@ -129,3 +129,41 @@ test('parseIgcFile reads HPGTYGLIDERTYPE (XCTrack) and ignores tiny backwards GP
   // A 3-second backwards timestamp glitch must NOT become 23h 59m 57s
   assert.equal(flight.durationSec, 0);
 });
+
+test('parseXContestJson and parseCsvFlights match real XContest My Flights export schema identically', () => {
+  const realJson = JSON.stringify({
+    items: [
+      {
+        id: 4232535,
+        league: {
+          flight: { link: 'https://www.xcontest.org/2023/world/en/flights/detail:d542east/30.09.2023/00:28' },
+          route: { type: 'FREE_FLIGHT', distance: 2.953, duration: 'PT00H15M22S', points: 2.95 },
+        },
+        takeoff: { id: 5850, name: 'Raptor Ridge', countryIso: 'US' },
+        glider: { nameCompact: 'SKYWALK Arak Air', classFAI: 3, subclass: 'B' },
+        pointStart: { time: '2023-09-30T00:28:33Z' },
+        pointEnd: { time: '2023-09-30T00:44:10Z' },
+        stats: { duration: 'PT00H15M37S' },
+      },
+    ],
+  });
+
+  const realCsv = [
+    'id,timeClaim,league_flight_link,league_route_type,league_route_distance,league_route_duration,league_route_points,takeoff_id,takeoff_name,takeoff_countryIso,glider_nameCompact,glider_subclass,pointStart_time,pointEnd_time,stats_duration',
+    '4232535,2023-09-30T20:44:19Z,https://www.xcontest.org/2023/world/en/flights/detail:d542east/30.09.2023/00:28,FREE_FLIGHT,2.953,0:15:22,2.95,5850,"Raptor Ridge",US,"SKYWALK Arak Air",B,2023-09-30T00:28:33Z,2023-09-30T00:44:10Z,0:15:37',
+  ].join('\n');
+
+  const j = parseXContestJson(realJson).flights[0];
+  const c = parseCsvFlights(realCsv)[0];
+
+  assert.equal(j.gliderName, 'SKYWALK Arak Air');
+  assert.equal(j.faiClass, 'EN-B');
+  assert.equal(j.durationSec, 15 * 60 + 37);
+  assert.equal(j.takeoff, 'Raptor Ridge');
+  assert.equal(j.id, c.id);
+  assert.equal(c.gliderName, 'SKYWALK Arak Air');
+  assert.equal(c.faiClass, 'EN-B');
+  assert.equal(c.durationSec, 15 * 60 + 37);
+  assert.equal(c.takeoff, 'Raptor Ridge');
+  assert.equal(c.date, j.date);
+});
