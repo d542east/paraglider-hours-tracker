@@ -1,0 +1,19 @@
+{
+  "name": "paraglider-hours-tracker",
+  "version": "1.0.0",
+  "description": "Standalone paraglider wing hours, line trim, and wear dashboard with automatic public XContest sync via Cloudflare Workers.",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "test": "node --test tests/*.test.js",
+    "deploy": "npx wrangler deploy"
+  },
+  "keywords": [
+    "paragliding",
+    "xcontest",
+    "xctrack",
+    "glider-hours",
+    "cloudflare-workers"
+  ],
+  "license": "MIT"
+}

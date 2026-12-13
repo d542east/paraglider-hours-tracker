@@ -1,0 +1,14 @@
+name = "paraglider-hours-tracker"
+main = "worker/index.js"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[vars]
+# Cache public XContest pilot pages at the Cloudflare edge for 15 minutes
+CACHE_TTL_SECONDS = "900"
+# Maximum pages fetched per season (100 flights/page on XContest)
+MAX_PAGES_PER_SEASON = "5"
