@@ -10,22 +10,73 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const PBKDF2_ITERATIONS = 100000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_EMAIL_LEN = 254;
+const MAX_PASSWORD_LEN = 128;
+const MAX_SESSIONS_PER_USER = 10;
+const DEFAULT_MAX_USERS = 5000;
 
-export function corsHeaders() {
-  return {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  };
+const LIMITS = {
+  registerIp: { max: 5, windowMs: 60 * 60 * 1000 }, // 5 signups / IP / hour
+  loginIp: { max: 15, windowMs: 15 * 60 * 1000 }, // 15 login attempts / IP / 15 min
+  loginFailEmail: { max: 10, windowMs: 15 * 60 * 1000 }, // 10 failed logins / email / 15 min
+  syncUser: { max: 60, windowMs: 10 * 60 * 1000 }, // 60 cloud writes / user / 10 min
+  maxGliders: 200,
+  maxFlights: 10000,
+  maxMaintenanceEvents: 2000,
+  maxOverrides: 2000,
+  maxTombstones: 5000,
+};
+
+export function isAllowedOrigin(origin, requestUrl, env = {}) {
+  if (!origin) return false;
+  try {
+    const reqOrigin = new URL(requestUrl).origin;
+    if (origin === reqOrigin) return true;
+  } catch {
+    // Ignore malformed request URL
+  }
+  if (origin === 'https://appassets.androidplatform.net') return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+
+  const extra = String(env?.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return extra.includes(origin);
 }
 
-export function jsonResponse(payload, status = 200, extraHeaders = {}) {
+export function corsHeaders(request = null, env = {}) {
+  const base = {
+    Vary: 'Origin',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  };
+  if (!request) {
+    return {
+      ...base,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+  }
+  const origin = request.headers.get('Origin') || '';
+  if (origin && isAllowedOrigin(origin, request.url, env)) {
+    return {
+      ...base,
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+  }
+  return base;
+}
+
+export function jsonResponse(payload, status = 200, extraHeaders = {}, request = null, env = {}) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      ...corsHeaders(),
+      ...corsHeaders(request, env),
       ...extraHeaders,
     },
   });
@@ -275,17 +326,122 @@ async function readJsonBody(request) {
   }
 }
 
+async function getClientIpHash(request) {
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  const xff = request.headers.get('X-Forwarded-For');
+  const rawIp = (cfIp || (xff ? xff.split(',')[0] : '') || 'local').trim();
+  return (await sha256Base64Url(`ip:${rawIp}`)).slice(0, 24);
+}
+
+async function checkRateLimit(db, key, max, windowMs, { increment = true } = {}) {
+  const now = Date.now();
+  const row = await db
+    .prepare('SELECT count, reset_at FROM rate_limits WHERE key = ?')
+    .bind(key)
+    .first();
+
+  if (row && Number(row.reset_at) > now) {
+    if (Number(row.count) >= max) {
+      const retryAfterSec = Math.max(1, Math.ceil((Number(row.reset_at) - now) / 1000));
+      return { allowed: false, retryAfterSec };
+    }
+    if (increment) {
+      await db.prepare('UPDATE rate_limits SET count = count + 1 WHERE key = ?').bind(key).run();
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  if (increment) {
+    const resetAt = now + windowMs;
+    await db
+      .prepare(
+        `INSERT INTO rate_limits (key, count, reset_at)
+         VALUES (?, 1, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           count = excluded.count,
+           reset_at = excluded.reset_at`
+      )
+      .bind(key, resetAt)
+      .run();
+    await db.prepare('DELETE FROM rate_limits WHERE reset_at <= ?').bind(now).run();
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+async function clearRateLimit(db, key) {
+  await db.prepare('DELETE FROM rate_limits WHERE key = ?').bind(key).run();
+}
+
+function validateStateLimits(state) {
+  if (!state || typeof state !== 'object') return;
+  if (Array.isArray(state.gliders) && state.gliders.length > LIMITS.maxGliders) {
+    throw Object.assign(new Error(`Wing limit exceeded (max ${LIMITS.maxGliders}).`), { status: 413 });
+  }
+  if (Array.isArray(state.flights) && state.flights.length > LIMITS.maxFlights) {
+    throw Object.assign(new Error(`Flight limit exceeded (max ${LIMITS.maxFlights}).`), { status: 413 });
+  }
+  if (
+    Array.isArray(state.maintenanceEvents) &&
+    state.maintenanceEvents.length > LIMITS.maxMaintenanceEvents
+  ) {
+    throw Object.assign(
+      new Error(`Maintenance log limit exceeded (max ${LIMITS.maxMaintenanceEvents}).`),
+      { status: 413 }
+    );
+  }
+  if (
+    state.flightOverrides &&
+    typeof state.flightOverrides === 'object' &&
+    Object.keys(state.flightOverrides).length > LIMITS.maxOverrides
+  ) {
+    throw Object.assign(new Error(`Flight override limit exceeded (max ${LIMITS.maxOverrides}).`), {
+      status: 413,
+    });
+  }
+  const tombCount =
+    Object.keys(state.tombstones?.gliders || {}).length +
+    Object.keys(state.tombstones?.flights || {}).length +
+    Object.keys(state.tombstones?.maintenanceEvents || {}).length;
+  if (tombCount > LIMITS.maxTombstones) {
+    throw Object.assign(new Error(`Deletion history limit exceeded (max ${LIMITS.maxTombstones}).`), {
+      status: 413,
+    });
+  }
+  const serialized = JSON.stringify(state);
+  if (new TextEncoder().encode(serialized).length > MAX_BODY_BYTES) {
+    throw Object.assign(new Error('Pilot snapshot exceeds 2 MB storage limit.'), { status: 413 });
+  }
+  return serialized;
+}
+
 async function createSession(db, userId, deviceLabel = 'Web Browser') {
   const rawToken = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const tokenHash = await sha256Base64Url(rawToken);
   const now = new Date();
+  const nowIso = now.toISOString();
   const expires = new Date(now.getTime() + SESSION_TTL_MS);
+
+  await db
+    .prepare('DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?')
+    .bind(userId, nowIso)
+    .run();
+
+  await db
+    .prepare(
+      `DELETE FROM sessions
+       WHERE user_id = ?
+         AND token_hash NOT IN (
+           SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?
+         )`
+    )
+    .bind(userId, userId, MAX_SESSIONS_PER_USER - 1)
+    .run();
 
   await db
     .prepare(
       'INSERT INTO sessions (token_hash, user_id, device_label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)'
     )
-    .bind(tokenHash, userId, String(deviceLabel || 'Web Browser').slice(0, 80), now.toISOString(), expires.toISOString())
+    .bind(tokenHash, userId, String(deviceLabel || 'Web Browser').slice(0, 80), nowIso, expires.toISOString())
     .run();
 
   return { token: rawToken, expiresAt: expires.toISOString() };
@@ -315,10 +471,10 @@ async function authenticateRequest(request, db) {
   return { userId: row.user_id, email: row.email, tokenHash: row.token_hash };
 }
 
-let schemaReady = false;
+const initializedDbs = new WeakSet();
 
 async function ensureSchema(db) {
-  if (schemaReady) return;
+  if (initializedDbs.has(db)) return;
   const statements = [
     `CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -339,19 +495,26 @@ async function ensureSchema(db) {
       revision INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS rate_limits (
+      key TEXT PRIMARY KEY,
+      count INTEGER NOT NULL,
+      reset_at INTEGER NOT NULL
+    )`,
   ];
   for (const sql of statements) {
     await db.prepare(sql).run();
   }
-  schemaReady = true;
+  initializedDbs.add(db);
 }
 
 export async function handleCloudApiRequest(request, env = {}) {
   const url = new URL(request.url);
   const db = env?.DB || null;
+  const respond = (payload, status = 200, extraHeaders = {}) =>
+    jsonResponse(payload, status, extraHeaders, request, env);
 
   if (url.pathname === '/api/health') {
-    return jsonResponse({
+    return respond({
       ok: true,
       service: 'paraglider-hours-tracker',
       cloudSyncEnabled: Boolean(db),
@@ -359,7 +522,7 @@ export async function handleCloudApiRequest(request, env = {}) {
   }
 
   if (!db) {
-    return jsonResponse(
+    return respond(
       {
         error:
           'Cloud Sync database (Cloudflare D1) is not bound on this deployment yet. Create a D1 database and bind it as DB in Cloudflare Workers Settings -> Bindings.',
@@ -373,21 +536,56 @@ export async function handleCloudApiRequest(request, env = {}) {
     await ensureSchema(db);
     // POST /api/auth/register
     if (url.pathname === '/api/auth/register' && request.method === 'POST') {
+      const ipHash = await getClientIpHash(request);
+      const rl = await checkRateLimit(
+        db,
+        `register:ip:${ipHash}`,
+        LIMITS.registerIp.max,
+        LIMITS.registerIp.windowMs
+      );
+      if (!rl.allowed) {
+        return respond(
+          { error: 'Too many signup attempts from this network. Please wait and try again later.' },
+          429,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
       const body = await readJsonBody(request);
+      if (String(body.website || '').trim()) {
+        return respond({ error: 'Invalid registration request.' }, 400);
+      }
+
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const deviceLabel = String(body.deviceLabel || 'Web Browser').trim();
 
-      if (!EMAIL_RE.test(email)) {
-        return jsonResponse({ error: 'Enter a valid email address.' }, 400);
+      if (email.length > MAX_EMAIL_LEN || !EMAIL_RE.test(email)) {
+        return respond({ error: 'Enter a valid email address.' }, 400);
       }
       if (password.length < 8) {
-        return jsonResponse({ error: 'Password must be at least 8 characters.' }, 400);
+        return respond({ error: 'Password must be at least 8 characters.' }, 400);
+      }
+      if (password.length > MAX_PASSWORD_LEN) {
+        return respond({ error: `Password must be at most ${MAX_PASSWORD_LEN} characters.` }, 400);
+      }
+
+      const maxUsers = Number(env?.MAX_USERS) > 0 ? Number(env.MAX_USERS) : DEFAULT_MAX_USERS;
+      const countRow = await db.prepare('SELECT COUNT(*) AS count FROM users').first();
+      if (Number(countRow?.count || 0) >= maxUsers) {
+        return respond(
+          {
+            error:
+              'Cloud Sync signup capacity is currently full. You can still use the full dashboard locally and export JSON backups anytime.',
+            code: 'SIGNUP_CAPACITY_REACHED',
+          },
+          503
+        );
       }
 
       const existing = await db.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
       if (existing) {
-        return jsonResponse({ error: 'An account with this email already exists. Sign in instead.' }, 409);
+        return respond({ error: 'An account with this email already exists. Sign in instead.' }, 409);
       }
 
       const userId = crypto.randomUUID();
@@ -407,7 +605,7 @@ export async function handleCloudApiRequest(request, env = {}) {
         .run();
 
       const session = await createSession(db, userId, deviceLabel);
-      return jsonResponse(
+      return respond(
         {
           token: session.token,
           expiresAt: session.expiresAt,
@@ -419,13 +617,47 @@ export async function handleCloudApiRequest(request, env = {}) {
 
     // POST /api/auth/login
     if (url.pathname === '/api/auth/login' && request.method === 'POST') {
+      const ipHash = await getClientIpHash(request);
+      const ipRl = await checkRateLimit(
+        db,
+        `login:ip:${ipHash}`,
+        LIMITS.loginIp.max,
+        LIMITS.loginIp.windowMs
+      );
+      if (!ipRl.allowed) {
+        return respond(
+          { error: 'Too many sign-in attempts. Please wait a few minutes and try again.' },
+          429,
+          { 'Retry-After': String(ipRl.retryAfterSec) }
+        );
+      }
+
       const body = await readJsonBody(request);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const deviceLabel = String(body.deviceLabel || 'Web Browser').trim();
 
       if (!email || !password) {
-        return jsonResponse({ error: 'Email and password are required.' }, 400);
+        return respond({ error: 'Email and password are required.' }, 400);
+      }
+      if (email.length > MAX_EMAIL_LEN || password.length > MAX_PASSWORD_LEN) {
+        return respond({ error: 'Invalid email or password.' }, 401);
+      }
+
+      const emailFailKey = `login_fail:email:${(await sha256Base64Url(email)).slice(0, 24)}`;
+      const emailCheck = await checkRateLimit(
+        db,
+        emailFailKey,
+        LIMITS.loginFailEmail.max,
+        LIMITS.loginFailEmail.windowMs,
+        { increment: false }
+      );
+      if (!emailCheck.allowed) {
+        return respond(
+          { error: 'Too many failed sign-in attempts for this account. Please wait 15 minutes.' },
+          429,
+          { 'Retry-After': String(emailCheck.retryAfterSec) }
+        );
       }
 
       const user = await db
@@ -434,11 +666,19 @@ export async function handleCloudApiRequest(request, env = {}) {
         .first();
 
       if (!user || !(await verifyPassword(password, user.password_hash))) {
-        return jsonResponse({ error: 'Invalid email or password.' }, 401);
+        await checkRateLimit(
+          db,
+          emailFailKey,
+          LIMITS.loginFailEmail.max,
+          LIMITS.loginFailEmail.windowMs,
+          { increment: true }
+        );
+        return respond({ error: 'Invalid email or password.' }, 401);
       }
 
+      await clearRateLimit(db, emailFailKey);
       const session = await createSession(db, user.id, deviceLabel);
-      return jsonResponse({
+      return respond({
         token: session.token,
         expiresAt: session.expiresAt,
         user: { id: user.id, email: user.email },
@@ -448,18 +688,26 @@ export async function handleCloudApiRequest(request, env = {}) {
     // Authenticated endpoints
     const auth = await authenticateRequest(request, db);
     if (!auth) {
-      return jsonResponse({ error: 'Authentication required. Please sign in again.' }, 401);
+      return respond({ error: 'Authentication required. Please sign in again.' }, 401);
     }
 
     // POST /api/auth/logout
     if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
       await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(auth.tokenHash).run();
-      return jsonResponse({ ok: true });
+      return respond({ ok: true });
+    }
+
+    // POST /api/auth/delete-account — permanently remove user account & cloud snapshot
+    if (url.pathname === '/api/auth/delete-account' && request.method === 'POST') {
+      await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(auth.userId).run();
+      await db.prepare('DELETE FROM pilot_snapshots WHERE user_id = ?').bind(auth.userId).run();
+      await db.prepare('DELETE FROM users WHERE id = ?').bind(auth.userId).run();
+      return respond({ ok: true });
     }
 
     // GET /api/auth/me
     if (url.pathname === '/api/auth/me' && request.method === 'GET') {
-      return jsonResponse({ user: { id: auth.userId, email: auth.email } });
+      return respond({ user: { id: auth.userId, email: auth.email } });
     }
 
     // GET /api/cloud/state
@@ -470,17 +718,32 @@ export async function handleCloudApiRequest(request, env = {}) {
         .first();
 
       const state = snap ? JSON.parse(snap.state_json) : emptyCloudState();
-      return jsonResponse({
+      return respond({
         revision: snap?.revision || 1,
         updatedAt: snap?.updated_at || new Date().toISOString(),
         state,
       });
     }
 
-    // POST /api/cloud/sync — deterministic merge (safe for Android + Desktop concurrent use)
+    // POST /api/cloud/sync — deterministic merge
     if (url.pathname === '/api/cloud/sync' && request.method === 'POST') {
+      const syncRl = await checkRateLimit(
+        db,
+        `sync:user:${auth.userId}`,
+        LIMITS.syncUser.max,
+        LIMITS.syncUser.windowMs
+      );
+      if (!syncRl.allowed) {
+        return respond(
+          { error: 'Cloud sync rate limit reached. Please wait a moment before syncing again.' },
+          429,
+          { 'Retry-After': String(syncRl.retryAfterSec) }
+        );
+      }
+
       const body = await readJsonBody(request);
       const clientState = body.state || body;
+      validateStateLimits(clientState);
 
       const snap = await db
         .prepare('SELECT state_json, revision FROM pilot_snapshots WHERE user_id = ?')
@@ -489,6 +752,7 @@ export async function handleCloudApiRequest(request, env = {}) {
 
       const serverState = snap ? JSON.parse(snap.state_json) : emptyCloudState();
       const { state: mergedState, stats } = mergePilotStates(serverState, clientState);
+      const serialized = validateStateLimits(mergedState);
       const nextRevision = (snap?.revision || 0) + 1;
       const nowIso = new Date().toISOString();
 
@@ -501,10 +765,10 @@ export async function handleCloudApiRequest(request, env = {}) {
              revision = excluded.revision,
              updated_at = excluded.updated_at`
         )
-        .bind(auth.userId, JSON.stringify(mergedState), nextRevision, nowIso)
+        .bind(auth.userId, serialized, nextRevision, nowIso)
         .run();
 
-      return jsonResponse({
+      return respond({
         revision: nextRevision,
         updatedAt: nowIso,
         stats,
@@ -514,8 +778,23 @@ export async function handleCloudApiRequest(request, env = {}) {
 
     // POST /api/cloud/replace — explicit overwrite (backup restore or clear all)
     if (url.pathname === '/api/cloud/replace' && request.method === 'POST') {
+      const syncRl = await checkRateLimit(
+        db,
+        `sync:user:${auth.userId}`,
+        LIMITS.syncUser.max,
+        LIMITS.syncUser.windowMs
+      );
+      if (!syncRl.allowed) {
+        return respond(
+          { error: 'Cloud sync rate limit reached. Please wait a moment before syncing again.' },
+          429,
+          { 'Retry-After': String(syncRl.retryAfterSec) }
+        );
+      }
+
       const body = await readJsonBody(request);
       const incoming = { ...emptyCloudState(), ...(body.state || {}) };
+      const serialized = validateStateLimits(incoming);
       const snap = await db
         .prepare('SELECT revision FROM pilot_snapshots WHERE user_id = ?')
         .bind(auth.userId)
@@ -533,19 +812,19 @@ export async function handleCloudApiRequest(request, env = {}) {
              revision = excluded.revision,
              updated_at = excluded.updated_at`
         )
-        .bind(auth.userId, JSON.stringify(incoming), nextRevision, nowIso)
+        .bind(auth.userId, serialized, nextRevision, nowIso)
         .run();
 
-      return jsonResponse({
+      return respond({
         revision: nextRevision,
         updatedAt: nowIso,
         state: incoming,
       });
     }
 
-    return jsonResponse({ error: 'Not found' }, 404);
+    return respond({ error: 'Not found' }, 404);
   } catch (err) {
     const status = Number(err?.status) || 500;
-    return jsonResponse({ error: err?.message || 'Internal server error' }, status);
+    return respond({ error: err?.message || 'Internal server error' }, status);
   }
 }

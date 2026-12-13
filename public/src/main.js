@@ -263,7 +263,7 @@ function render() {
         <p>${
           runningOnAndroid
             ? 'Connect your XCTrack Tracklogs folder above, sign in to Cloud Sync, or add a wing manually.'
-            : 'Use the XContest bookmarklet above, sign in to Cloud Sync from the Android app, import .igc / JSON files, or add a wing manually.'
+            : 'Use the XContest bookmarklet above, import XContest JSON / CSV / .igc files, sign in to Cloud Sync, or add a wing manually.'
         }</p>
         <div style="display:flex;gap:8px;margin-top:6px;">
           <button type="button" class="btn btn-primary" data-action="open-add-glider">+ Add Wing</button>
@@ -476,6 +476,35 @@ rootEl.addEventListener('click', (e) => {
     return;
   }
 
+  if (action === 'cloud-delete-account') {
+    if (
+      !window.confirm(
+        'Permanently delete your Cloud Sync account and server backup? Your local data in this browser will stay intact.'
+      )
+    ) {
+      return;
+    }
+    ui.cloud.syncing = true;
+    ui.cloud.feedback = null;
+    render();
+    cloud
+      .deleteAccount(cloudSession)
+      .then((next) => {
+        cloudSession = next;
+        pushAndroidBgSettings();
+        ui.cloud.syncing = false;
+        ui.cloud.feedback = null;
+        ui.modal = null;
+        showToast('Cloud Sync account deleted. Local browser data was kept.');
+      })
+      .catch((err) => {
+        ui.cloud.syncing = false;
+        ui.cloud.feedback = { error: true, message: err.message };
+        render();
+      });
+    return;
+  }
+
   if (action === 'android-pick-folder') {
     ui.syncStatus = { kind: 'info', message: 'Opening Android folder picker — choose XCTrack -> Tracklogs.' };
     render();
@@ -663,6 +692,7 @@ rootEl.addEventListener('click', (e) => {
         w.document.open();
         w.document.write(html);
         w.document.close();
+        w.document.getElementById('btn-print-dossier')?.addEventListener('click', () => w.print());
       } else {
         const blob = new Blob([html], { type: 'text/html' });
         const url = URL.createObjectURL(blob);
@@ -758,6 +788,7 @@ rootEl.addEventListener('submit', async (e) => {
     const serverUrl = String(fd.get('serverUrl') || cloudSession.serverUrl || '').trim();
     const email = String(fd.get('email') || '').trim();
     const password = String(fd.get('password') || '');
+    const website = String(fd.get('website') || '');
     const deviceLabel = runningOnAndroid ? 'Android XCTrack App' : 'Web Browser';
 
     ui.cloud.syncing = true;
@@ -767,7 +798,7 @@ rootEl.addEventListener('submit', async (e) => {
     try {
       cloudSession =
         ui.cloud.authMode === 'register'
-          ? await cloud.register({ serverUrl, email, password, deviceLabel })
+          ? await cloud.register({ serverUrl, email, password, deviceLabel, website })
           : await cloud.login({ serverUrl, email, password, deviceLabel });
 
       await runCloudSync({ silent: false });

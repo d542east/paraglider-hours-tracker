@@ -100,7 +100,7 @@ export function renderTopbar(cloudSession, cloudUi) {
           </div>
         </div>
         <div class="topbar-actions">
-          <button type="button" id="btn-cloud-sync" class="btn cloud-btn" data-action="open-cloud" title="${signedIn ? esc(`Cloud Sync signed in as ${cloudSession.email}`) : 'Sync between Android app and Web Dashboard'}">
+          <button type="button" id="btn-cloud-sync" class="btn cloud-btn" data-action="open-cloud" title="${signedIn ? esc(`Cloud Sync signed in as ${cloudSession.email}`) : 'Optional Cloud Sync across browsers and devices'}">
             <span class="cloud-dot ${dotClass}" aria-hidden="true"></span>
             ${esc(cloudLabel)}
           </button>
@@ -1026,7 +1026,7 @@ export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid) {
         <div class="modal-header">
           <div>
             <h2 class="modal-title">Cloud Sync Account</h2>
-            <p class="modal-sub">Sync wings, hours, and maintenance logs between your Android app and any web browser — no Google Drive required.</p>
+            <p class="modal-sub">Optional sync across browsers and devices. Everything works locally in your browser without an account.</p>
           </div>
           <button type="button" class="close-btn" data-action="close-modal" aria-label="Close">&times;</button>
         </div>
@@ -1048,6 +1048,10 @@ export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid) {
                   </div>
                 </div>
 
+                <div class="hint" style="margin-top:10px;">
+                  Need to remove your server copy? Deleting your Cloud Sync account removes your login and cloud snapshot permanently while leaving your local browser data intact.
+                </div>
+
                 ${
                   cloudUi.feedback
                     ? `<div class="sync-status-msg is-${cloudUi.feedback.error ? 'error' : 'ok'}">${esc(cloudUi.feedback.message)}</div>`
@@ -1056,7 +1060,10 @@ export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid) {
               </div>
 
               <div class="modal-footer">
-                <button type="button" class="btn btn-danger btn-sm" data-action="cloud-logout">Sign Out</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" data-action="cloud-logout">Sign Out</button>
+                  <button type="button" id="btn-cloud-delete-account" class="btn btn-danger btn-sm" data-action="cloud-delete-account" ${cloudUi.syncing ? 'disabled' : ''}>Delete Cloud Account</button>
+                </div>
                 <div style="display:flex;gap:8px;">
                   <button type="button" class="btn" data-action="close-modal">Close</button>
                   <button type="button" id="btn-cloud-sync-now" class="btn btn-primary" data-action="cloud-sync-now" ${cloudUi.syncing ? 'disabled' : ''}>
@@ -1084,15 +1091,26 @@ export function renderCloudAccountModal(cloudSession, cloudUi, isAndroid) {
                       : `<input type="hidden" name="serverUrl" value="${esc(cloudSession?.serverUrl || '')}" />`
                   }
 
-                  <div class="field">
-                    <label class="label" for="c-email">Email</label>
-                    <input id="c-email" name="email" type="email" class="input" required autocomplete="email" placeholder="pilot@example.com" />
+                  <div style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;" aria-hidden="true">
+                    <label for="c-website">Website</label>
+                    <input id="c-website" name="website" type="text" tabindex="-1" autocomplete="off" value="" />
                   </div>
 
                   <div class="field">
-                    <label class="label" for="c-password">Password ${mode === 'register' ? '(min 8 characters)' : ''}</label>
-                    <input id="c-password" name="password" type="password" class="input" required minlength="8" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" />
+                    <label class="label" for="c-email">Email</label>
+                    <input id="c-email" name="email" type="email" class="input" required maxlength="254" autocomplete="email" placeholder="pilot@example.com" />
                   </div>
+
+                  <div class="field">
+                    <label class="label" for="c-password">Password ${mode === 'register' ? '(8–128 characters)' : ''}</label>
+                    <input id="c-password" name="password" type="password" class="input" required minlength="8" maxlength="128" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" />
+                  </div>
+
+                  ${
+                    mode === 'register'
+                      ? `<p class="hint" style="margin:6px 0 0;">Save your password in a password manager — there is no automated email reset yet. You can also export a JSON backup anytime.</p>`
+                      : ''
+                  }
 
                   ${
                     cloudUi.feedback

@@ -115,10 +115,10 @@ export class CloudSyncClient {
     return this.request(serverUrl, '/api/health');
   }
 
-  async register({ serverUrl, email, password, deviceLabel }) {
+  async register({ serverUrl, email, password, deviceLabel, website = '' }) {
     const data = await this.request(serverUrl, '/api/auth/register', {
       method: 'POST',
-      body: { email, password, deviceLabel },
+      body: { email, password, deviceLabel, website },
     });
     return this.saveSession({
       serverUrl,
@@ -156,6 +156,15 @@ export class CloudSyncClient {
         // Clear local session even if server is offline
       }
     }
+    return this.clearAuth(session);
+  }
+
+  async deleteAccount(session) {
+    if (!session?.token) return this.clearAuth(session);
+    await this.request(session.serverUrl, '/api/auth/delete-account', {
+      method: 'POST',
+      token: session.token,
+    });
     return this.clearAuth(session);
   }
 

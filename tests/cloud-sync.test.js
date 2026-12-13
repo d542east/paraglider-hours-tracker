@@ -172,3 +172,195 @@ test('Cloud Sync API handles register, login, sync across devices, logout, and u
   );
   assert.equal(afterLogout.status, 401);
 });
+
+test('Guardrails enforce registration rate limits, honeypot, password cap, and MAX_USERS', async () => {
+  const db = createLocalD1();
+  const env = { DB: db, MAX_USERS: 2 };
+
+  // Honeypot blocks bot registrations
+  const botRes = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+      body: JSON.stringify({
+        email: 'bot@example.com',
+        password: 'password123',
+        website: 'https://spam.example',
+      }),
+    }),
+    env
+  );
+  assert.equal(botRes.status, 400);
+
+  // Oversized password rejected before PBKDF2
+  const longPwRes = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.11' },
+      body: JSON.stringify({
+        email: 'longpw@example.com',
+        password: 'a'.repeat(129),
+      }),
+    }),
+    env
+  );
+  assert.equal(longPwRes.status, 400);
+
+  // Register 2 users up to MAX_USERS cap
+  for (let i = 1; i <= 2; i += 1) {
+    const res = await handleCloudApiRequest(
+      new Request('https://app.test/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': `203.0.113.${20 + i}` },
+        body: JSON.stringify({ email: `pilot${i}@example.com`, password: 'password123' }),
+      }),
+      env
+    );
+    assert.equal(res.status, 201);
+  }
+
+  // 3rd user hits MAX_USERS cap
+  const capRes = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.29' },
+      body: JSON.stringify({ email: 'pilot3@example.com', password: 'password123' }),
+    }),
+    env
+  );
+  assert.equal(capRes.status, 503);
+  const capData = await capRes.json();
+  assert.equal(capData.code, 'SIGNUP_CAPACITY_REACHED');
+
+  // IP registration rate limit (5 attempts allowed, 6th returns 429)
+  const db2 = createLocalD1();
+  const env2 = { DB: db2 };
+  for (let i = 1; i <= 5; i += 1) {
+    const res = await handleCloudApiRequest(
+      new Request('https://app.test/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.42' },
+        body: JSON.stringify({ email: `u${i}@example.com`, password: 'password123' }),
+      }),
+      env2
+    );
+    assert.equal(res.status, 201);
+  }
+  const rlRes = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.42' },
+      body: JSON.stringify({ email: 'u6@example.com', password: 'password123' }),
+    }),
+    env2
+  );
+  assert.equal(rlRes.status, 429);
+  assert.ok(Number(rlRes.headers.get('Retry-After')) >= 1);
+});
+
+test('Guardrails throttle repeated failed logins, cap state entities, and allow account deletion', async () => {
+  const db = createLocalD1();
+  const env = { DB: db };
+
+  const regRes = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.1' },
+      body: JSON.stringify({ email: 'target@example.com', password: 'correct-password' }),
+    }),
+    env
+  );
+  assert.equal(regRes.status, 201);
+  const { token } = await regRes.json();
+
+  // 10 failed logins from rotating IPs trigger per-email lockout on 11th attempt
+  for (let i = 1; i <= 10; i += 1) {
+    const failRes = await handleCloudApiRequest(
+      new Request('https://app.test/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': `198.51.100.${10 + i}` },
+        body: JSON.stringify({ email: 'target@example.com', password: 'wrong-password' }),
+      }),
+      env
+    );
+    assert.equal(failRes.status, 401);
+  }
+  const lockedRes = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.99' },
+      body: JSON.stringify({ email: 'target@example.com', password: 'correct-password' }),
+    }),
+    env
+  );
+  assert.equal(lockedRes.status, 429);
+
+  // Oversized gliders list rejected with 413
+  const tooManyGliders = Array.from({ length: 201 }, (_, i) => ({
+    id: `g-${i}`,
+    manufacturer: 'TEST',
+    model: `Wing ${i}`,
+  }));
+  const capSync = await handleCloudApiRequest(
+    new Request('https://app.test/api/cloud/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ state: { gliders: tooManyGliders } }),
+    }),
+    env
+  );
+  assert.equal(capSync.status, 413);
+
+  // Self-service account deletion removes user + session + snapshot
+  const delRes = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/delete-account', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    env
+  );
+  assert.equal(delRes.status, 200);
+
+  const meAfterDel = await handleCloudApiRequest(
+    new Request('https://app.test/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    env
+  );
+  assert.equal(meAfterDel.status, 401);
+});
+
+test('Worker enforces origin-aware CORS and static security headers', async () => {
+  const { default: worker } = await import('../worker/index.js');
+
+  // Same-origin API request gets ACAO
+  const sameOriginRes = await worker.fetch(
+    new Request('https://wingtracker.example/api/health', {
+      headers: { Origin: 'https://wingtracker.example' },
+    }),
+    {}
+  );
+  assert.equal(sameOriginRes.headers.get('Access-Control-Allow-Origin'), 'https://wingtracker.example');
+
+  // Untrusted third-party origin does NOT receive ACAO
+  const evilOriginRes = await worker.fetch(
+    new Request('https://wingtracker.example/api/health', {
+      headers: { Origin: 'https://evil.example' },
+    }),
+    {}
+  );
+  assert.equal(evilOriginRes.headers.get('Access-Control-Allow-Origin'), null);
+
+  // Static asset response receives CSP and security headers
+  const assetRes = await worker.fetch(new Request('https://wingtracker.example/'), {
+    ASSETS: {
+      async fetch() {
+        return new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+      },
+    },
+  });
+  assert.equal(assetRes.headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(assetRes.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(assetRes.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.ok((assetRes.headers.get('Content-Security-Policy') || '').includes("script-src 'self'"));
+});

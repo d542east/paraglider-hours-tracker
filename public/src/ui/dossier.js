@@ -80,7 +80,7 @@ export function buildPrintableDossierHtml(glider, metrics, pilot) {
     <div style="text-align:right;font-size:12.5px;color:#475569;">
       <div><strong>Pilot:</strong> ${esc(pilot?.displayName || pilot?.username || 'Paraglider Pilot')}</div>
       <div>Generated: ${generatedAt}</div>
-      <button class="no-print" onclick="window.print()" style="margin-top:8px;padding:6px 12px;cursor:pointer;">Print / Save PDF</button>
+      <button id="btn-print-dossier" type="button" class="no-print" style="margin-top:8px;padding:6px 12px;cursor:pointer;">Print / Save PDF</button>
     </div>
   </header>
 
