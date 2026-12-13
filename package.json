@@ -1,7 +1,7 @@
 {
   "name": "paraglider-hours-tracker",
   "version": "1.0.0",
-  "description": "Standalone paraglider wing hours, line trim, and wear dashboard with automatic public XContest sync via Cloudflare Workers.",
+  "description": "Standalone paraglider wing hours, line trim, and wear dashboard with one-click XContest browser bookmarklet sync and IGC/JSON/CSV import.",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev-server.mjs",

@@ -30,15 +30,12 @@ export function createSampleState() {
   return {
     isSampleData: true,
     syncConfig: {
-      username: '',
-      seasons: [2027, 2026, 2025, 2024],
-      autoSyncOnLoad: false,
       lastSyncedAt: null,
-      lastSyncSummary: null,
+      lastSyncSource: null,
     },
     pilot: {
       username: 'sample_pilot',
-      displayName: 'Sample Fleet (Enter your XContest username above)',
+      displayName: 'Sample Fleet (Sync via XContest bookmarklet or import files)',
       country: 'US',
     },
     gliders: [

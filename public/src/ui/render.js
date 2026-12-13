@@ -109,42 +109,56 @@ export function renderTopbar() {
   `;
 }
 
-export function renderSyncPanel(state, ui) {
-  const currentSeason = getXContestSeason(new Date().toISOString());
-  const availableSeasons = [currentSeason, currentSeason - 1, currentSeason - 2, currentSeason - 3, currentSeason - 4];
-  const selectedSeasons = new Set(state.syncConfig?.seasons || [currentSeason, currentSeason - 1, currentSeason - 2]);
-  const username = state.syncConfig?.username || '';
+export function renderBookmarkletPanel(state, ui, bookmarkletHref) {
   const lastSynced = state.syncConfig?.lastSyncedAt
     ? new Date(state.syncConfig.lastSyncedAt).toLocaleString()
     : null;
+  const pilotLabel =
+    !state.isSampleData && state.pilot?.username
+      ? `Pilot: <strong>${esc(state.pilot.username)}</strong> &middot; `
+      : '';
 
   return `
-    <section class="sync-panel" aria-label="XContest automatic sync">
-      <form id="sync-form" data-form="sync" class="sync-row">
-        <div class="sync-user-field">
-          <label class="label" for="sync-username">XContest Username (public flights)</label>
-          <input id="sync-username" name="username" class="input mono" placeholder="e.g. d542east" value="${esc(username)}" autocomplete="username" />
+    <section class="sync-panel" aria-label="XContest bookmarklet sync">
+      <div class="bm-header">
+        <div class="bm-intro">
+          <div class="bm-title">One-Click XContest Sync <span class="bm-pill">Bookmarklet</span></div>
+          <p class="bm-desc">
+            Reads flights directly from your signed-in XContest <strong>My flights</strong> page in your browser — works for both public and private flights with no server login.
+          </p>
         </div>
 
-        <div class="sync-seasons-group">
-          <span class="label">Seasons to Sync</span>
-          <div class="season-pills" role="group" aria-label="XContest seasons">
-            ${availableSeasons
-              .map(
-                (yr) => `
-              <button type="button" class="season-pill ${selectedSeasons.has(yr) ? 'is-selected' : ''}" data-action="toggle-season" data-season="${yr}">
-                ${yr}
-              </button>`
-              )
-              .join('')}
-          </div>
+        <div class="bm-actions">
+          <a
+            id="btn-bookmarklet"
+            class="btn btn-sync bm-drag-btn"
+            href="${esc(bookmarkletHref)}"
+            draggable="true"
+            data-action="bookmarklet-click"
+            title="Drag this button onto your browser bookmarks bar"
+          >
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.5" fill="currentColor" stroke="none"/></svg>
+            Sync XContest &rarr; Wing Tracker
+          </a>
+          <button type="button" id="btn-copy-bookmarklet" class="btn" data-action="copy-bookmarklet">
+            Copy Code
+          </button>
+          <a
+            class="btn"
+            href="https://www.xcontest.org/world/en/my-flights/"
+            target="_blank"
+            rel="noopener"
+          >
+            Open XContest &nearr;
+          </a>
         </div>
+      </div>
 
-        <button type="submit" id="btn-sync-xcontest" class="btn btn-sync" ${ui.syncing ? 'disabled' : ''}>
-          <svg class="icon" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-          ${ui.syncing ? 'Syncing…' : 'Sync from XContest'}
-        </button>
-      </form>
+      <ol class="bm-steps">
+        <li><span class="bm-step-num">1</span><span><strong>Drag</strong> the orange button onto your bookmarks bar once (or click <em>Copy Code</em> to save manually).</span></li>
+        <li><span class="bm-step-num">2</span><span>Open your XContest <strong>My flights</strong> page and choose any season you want to pull.</span></li>
+        <li><span class="bm-step-num">3</span><span><strong>Click</strong> the bookmark — flights and airtime import directly into this browser.</span></li>
+      </ol>
 
       ${
         ui.syncStatus
@@ -152,7 +166,7 @@ export function renderSyncPanel(state, ui) {
               ${esc(ui.syncStatus.message)}
               ${
                 ui.syncStatus.showImportHint
-                  ? ` <button type="button" class="link-btn" style="margin-left:6px;" data-action="open-import">Import XContest JSON instead</button>`
+                  ? ` <button type="button" class="link-btn" style="margin-left:6px;" data-action="open-import">Import IGC / JSON files</button>`
                   : ''
               }
             </div>`
@@ -160,13 +174,12 @@ export function renderSyncPanel(state, ui) {
       }
 
       <div class="sync-meta-bar">
-        <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;color:var(--ink-secondary);">
-          <input type="checkbox" id="toggle-autosync" data-action="toggle-autosync" ${state.syncConfig?.autoSyncOnLoad ? 'checked' : ''} />
-          Auto-sync public XContest flights when opening dashboard
-        </label>
         <div class="num">
-          ${lastSynced ? `Last synced: <strong>${esc(lastSynced)}</strong> &middot; ` : ''}
-          <strong>${state.flights.length}</strong> flights stored locally (private in your browser)
+          ${pilotLabel}${lastSynced ? `Last synced: <strong>${esc(lastSynced)}</strong> &middot; ` : ''}<strong>${state.flights.length}</strong> flights stored locally (private in your browser)
+        </div>
+        <div>
+          Prefer files?
+          <button type="button" class="link-btn" data-action="open-import">Import .igc / JSON / CSV</button>
         </div>
       </div>
     </section>
@@ -174,7 +187,7 @@ export function renderSyncPanel(state, ui) {
     ${
       state.isSampleData
         ? `<div class="sample-banner">
-            <span><strong>Demo fleet loaded.</strong> Enter your XContest username above to pull your real public flights, or import your XContest JSON export for private flights.</span>
+            <span><strong>Demo fleet loaded.</strong> Use the XContest bookmarklet above or import your .igc / JSON flight files to replace with your real wings.</span>
             <button type="button" class="btn btn-sm" data-action="clear-all">Start Empty</button>
           </div>`
         : ''

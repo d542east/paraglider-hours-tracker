@@ -51,10 +51,7 @@ async function handleApi(req, res) {
     headers: req.headers,
   });
 
-  const webRes = await worker.fetch(webReq, {
-    CACHE_TTL_SECONDS: process.env.CACHE_TTL_SECONDS || '900',
-    MAX_PAGES_PER_SEASON: process.env.MAX_PAGES_PER_SEASON || '5',
-  });
+  const webRes = await worker.fetch(webReq, {});
 
   const headersObj = {};
   webRes.headers.forEach((val, key) => {

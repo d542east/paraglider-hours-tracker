@@ -17,9 +17,10 @@ import {
   parseXContestJson,
 } from './parsers/fileImport.js';
 import { TrackerStorage } from './services/storage.js';
-import { syncPublicXContestFlights } from './services/syncClient.js';
+import { buildBookmarkletHref, decodeBookmarkletHash } from './services/bookmarklet.js';
 import { buildPrintableDossierHtml } from './ui/dossier.js';
 import {
+  renderBookmarkletPanel,
   renderDetailDrawer,
   renderDiscoveryBanner,
   renderGliderFormModal,
@@ -27,7 +28,6 @@ import {
   renderMaintenanceModal,
   renderQuickLogModal,
   renderSummaryStrip,
-  renderSyncPanel,
   renderToolbar,
   renderTopbar,
   renderWingCard,
@@ -36,6 +36,8 @@ import {
 
 const storage = new TrackerStorage();
 const rootEl = document.getElementById('app');
+const dashboardBaseUrl = `${window.location.origin}${window.location.pathname}`;
+const bookmarkletHref = buildBookmarkletHref(dashboardBaseUrl);
 
 let state = storage.load();
 const ui = {
@@ -44,7 +46,6 @@ const ui = {
   viewMode: 'cards',
   modal: null,
   detailTab: 'overview',
-  syncing: false,
   syncStatus: null,
   importFeedback: null,
   toast: null,
@@ -142,10 +143,10 @@ function render() {
     fleetHtml = `
       <div class="empty">
         <h3>No wings in this view</h3>
-        <p>Enter your XContest username above to sync your public flights, import an XContest JSON file, or add a wing manually.</p>
+        <p>Use the XContest bookmarklet above to sync from My flights, import .igc / JSON files, or add a wing manually.</p>
         <div style="display:flex;gap:8px;margin-top:6px;">
           <button type="button" class="btn btn-primary" data-action="open-add-glider">+ Add Wing</button>
-          <button type="button" class="btn" data-action="open-import">Import JSON / IGC</button>
+          <button type="button" class="btn" data-action="open-import">Import IGC / JSON</button>
         </div>
       </div>
     `;
@@ -179,7 +180,7 @@ function render() {
   rootEl.innerHTML = `
     ${renderTopbar()}
     <main class="shell">
-      ${renderSyncPanel(state, ui)}
+      ${renderBookmarkletPanel(state, ui, bookmarkletHref)}
       ${renderSummaryStrip(summary)}
       ${renderDiscoveryBanner(unassignedModels)}
       ${renderToolbar(ui, counts)}
@@ -194,39 +195,38 @@ function render() {
   `;
 }
 
-async function runXContestSync(username, { refresh = false } = {}) {
-  const cleanUser = String(username || '').trim();
-  if (!cleanUser) {
-    ui.syncStatus = { kind: 'warn', message: 'Enter your XContest username first (for example, d542east).' };
-    render();
-    return;
-  }
-
-  const seasons = state.syncConfig?.seasons?.length
-    ? state.syncConfig.seasons
-    : [getXContestSeason(new Date().toISOString())];
-
-  state.syncConfig = { ...state.syncConfig, username: cleanUser };
-  storage.save(state);
-
-  ui.syncing = true;
-  ui.syncStatus = { kind: 'info', message: `Fetching public XContest flights for "${cleanUser}" (${seasons.join(', ')})…` };
-  render();
+function processBookmarkletHash() {
+  const hash = window.location.hash || '';
+  if (!hash.startsWith('#xc-import=')) return false;
 
   try {
-    const res = await syncPublicXContestFlights({ username: cleanUser, seasons, refresh });
-    const hadDemo = state.isSampleData;
-    const merged = storage.mergeSyncedFlights(state, res.flights || [], { clearSampleIfDemo: true });
+    const decoded = decodeBookmarkletHash(hash);
+    if (!decoded || !decoded.flights.length) {
+      ui.syncStatus = {
+        kind: 'warn',
+        message: 'Bookmarklet payload contained 0 flights.',
+      };
+      return true;
+    }
+
+    const merged = storage.mergeSyncedFlights(state, decoded.flights, { clearSampleIfDemo: true });
     state = merged.state;
-    state.pilot = res.pilot || { username: cleanUser, displayName: cleanUser, country: '' };
+
+    if (decoded.pilot) {
+      state.pilot = {
+        username: decoded.pilot,
+        displayName: decoded.pilot,
+        country: state.pilot?.country || '',
+      };
+    }
     state.syncConfig = {
       ...state.syncConfig,
-      username: cleanUser,
-      lastSyncedAt: res.syncedAt || new Date().toISOString(),
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncSource: 'bookmarklet',
     };
 
-    // Auto-register discovered wings when switching from demo fleet to real synced flights
-    if (hadDemo && state.gliders.length === 0 && state.flights.length > 0) {
+    // Auto-register discovered wings when starting from demo or an empty fleet
+    if (state.gliders.length === 0 && state.flights.length > 0) {
       const { unassignedModels } = matchFlightsToGliders(state.flights, state.gliders, {});
       for (const m of unassignedModels) {
         if (!m.modelName || m.modelName === 'Unknown Glider') continue;
@@ -251,44 +251,40 @@ async function runXContestSync(username, { refresh = false } = {}) {
           trimIntervalMonths: defaults.trimMonths,
           inspectionIntervalHours: defaults.checkHours,
           inspectionIntervalMonths: defaults.checkMonths,
-          notes: 'Auto-created from XContest public sync.',
+          notes: 'Auto-created from XContest bookmarklet sync.',
         });
       }
     }
 
     storage.save(state);
 
-    const erroredSeasons = (res.seasons || []).filter((s) => s.status === 'upstream_error' || s.status === 'error');
-    if ((res.flightCount || 0) === 0) {
-      ui.syncStatus = {
-        kind: 'warn',
-        message:
-          erroredSeasons.length > 0
-            ? `XContest could not be reached for ${erroredSeasons.map((s) => s.season).join(', ')}. You can still import your XContest JSON export directly.`
-            : `No public flights found for "${cleanUser}" in ${seasons.join(', ')}. If your flights are private, import your XContest JSON export instead.`,
-        showImportHint: true,
-      };
-    } else {
-      const note =
-        res.missingDurationCount > 0
-          ? ` (${res.missingDurationCount} flights had no duration in the public summary — drop your XContest JSON export to fill exact airtime.)`
-          : '';
-      ui.syncStatus = {
-        kind: 'ok',
-        message: `Synced "${cleanUser}": ${merged.addedCount} new flights added, ${merged.updatedCount} updated, ${merged.skippedCount} already up to date.${note}`,
-        showImportHint: res.missingDurationCount > 0,
-      };
-    }
+    const missingDur = decoded.flights.filter((f) => f.durationMissing).length;
+    const seasonNote = decoded.season ? ` (season ${decoded.season})` : '';
+    const durNote =
+      missingDur > 0
+        ? ` (${missingDur} flights had no airtime on the summary page — import .igc or JSON files to fill exact hours.)`
+        : '';
+
+    ui.syncStatus = {
+      kind: 'ok',
+      message: `Synced from XContest${seasonNote}: ${merged.addedCount} new flights added, ${merged.updatedCount} durations updated, ${merged.skippedCount} already up to date.${durNote}`,
+      showImportHint: missingDur > 0,
+    };
+    showToast(`Imported ${merged.addedCount} new flights from XContest.`);
   } catch (err) {
     ui.syncStatus = {
       kind: 'error',
-      message: `${err.message}`,
+      message: `Could not read bookmarklet import data: ${err.message}`,
       showImportHint: true,
     };
   } finally {
-    ui.syncing = false;
-    render();
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // Ignore history restrictions
+    }
   }
+  return true;
 }
 
 // Event delegation
@@ -310,14 +306,35 @@ rootEl.addEventListener('click', (e) => {
     return;
   }
 
-  if (action === 'toggle-season') {
-    const yr = Number(el.dataset.season);
-    const cur = new Set(state.syncConfig?.seasons || []);
-    if (cur.has(yr) && cur.size > 1) cur.delete(yr);
-    else cur.add(yr);
-    state.syncConfig = { ...state.syncConfig, seasons: Array.from(cur).sort((a, b) => b - a) };
-    storage.save(state);
+  if (action === 'bookmarklet-click') {
+    e.preventDefault();
+    ui.syncStatus = {
+      kind: 'info',
+      message:
+        'Drag the orange "Sync XContest -> Wing Tracker" button onto your browser bookmarks bar (do not click it here), then click that bookmark while viewing your XContest My flights page.',
+    };
     render();
+    return;
+  }
+
+  if (action === 'copy-bookmarklet') {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard
+        .writeText(bookmarkletHref)
+        .then(() => {
+          ui.syncStatus = {
+            kind: 'ok',
+            message:
+              'Bookmarklet code copied. Create a new bookmark in your browser and paste this code into its URL / Location field.',
+          };
+          showToast('Bookmarklet code copied to clipboard.');
+        })
+        .catch(() => {
+          window.prompt('Copy this bookmarklet URL into a new browser bookmark:', bookmarkletHref);
+        });
+    } else {
+      window.prompt('Copy this bookmarklet URL into a new browser bookmark:', bookmarkletHref);
+    }
     return;
   }
 
@@ -494,12 +511,6 @@ rootEl.addEventListener('change', async (e) => {
     return;
   }
 
-  if (target.dataset.action === 'toggle-autosync') {
-    state.syncConfig = { ...state.syncConfig, autoSyncOnLoad: Boolean(target.checked) };
-    storage.save(state);
-    return;
-  }
-
   if (target.dataset.action === 'reassign-flight') {
     state.flightOverrides = state.flightOverrides || {};
     state.flightOverrides[target.dataset.flightId] = target.value;
@@ -534,11 +545,6 @@ rootEl.addEventListener('submit', async (e) => {
   if (!form) return;
   e.preventDefault();
   const fd = new FormData(form);
-
-  if (form.dataset.form === 'sync') {
-    await runXContestSync(fd.get('username'), { refresh: true });
-    return;
-  }
 
   if (form.dataset.form === 'quick-log') {
     const gliderId = String(fd.get('gliderId') || '');
@@ -715,8 +721,12 @@ async function handleFiles(files) {
   render();
 }
 
-// Initial render + optional auto-sync on open
+// Process bookmarklet hash payload if opened from XContest, then render
+processBookmarkletHash();
 render();
-if (state.syncConfig?.autoSyncOnLoad && state.syncConfig?.username) {
-  runXContestSync(state.syncConfig.username, { refresh: false });
-}
+
+window.addEventListener('hashchange', () => {
+  if (processBookmarkletHash()) {
+    render();
+  }
+});

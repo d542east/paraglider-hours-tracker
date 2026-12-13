@@ -61,11 +61,8 @@ export class TrackerStorage {
     const next = {
       isSampleData: false,
       syncConfig: backup.syncConfig || {
-        username: backup.pilot?.username || '',
-        seasons: [2027, 2026, 2025, 2024],
-        autoSyncOnLoad: false,
         lastSyncedAt: null,
-        lastSyncSummary: null,
+        lastSyncSource: null,
       },
       pilot: backup.pilot || { username: '', displayName: '', country: '' },
       gliders: Array.isArray(backup.gliders) ? backup.gliders : [],
@@ -103,11 +100,8 @@ export class TrackerStorage {
     return this.save({
       isSampleData: false,
       syncConfig: {
-        username: '',
-        seasons: [2027, 2026, 2025, 2024],
-        autoSyncOnLoad: false,
         lastSyncedAt: null,
-        lastSyncSummary: null,
+        lastSyncSource: null,
       },
       pilot: { username: '', displayName: '', country: '' },
       gliders: [],
